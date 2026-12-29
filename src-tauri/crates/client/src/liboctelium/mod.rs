@@ -207,6 +207,8 @@ struct LibTunnel {
 
 impl Tunnel for LibTunnel {
     fn set_config(&self, config: &TunnelConfig) -> std::result::Result<(), TunnelError> {
+        check_config(config)?;
+
         with_config(config, |cfg| {
             self.lib
                 .check(unsafe { (self.lib.tunnel_set_config)(self.tunnel, cfg) })
@@ -220,7 +222,12 @@ impl Tunnel for LibTunnel {
             id: id.as_ptr(),
         };
 
-        unsafe { (self.lib.tunnel_set_network_state)(self.tunnel, &arg) };
+        let ret = self
+            .lib
+            .check(unsafe { (self.lib.tunnel_set_network_state)(self.tunnel, &arg) });
+        if let Err(err) = ret {
+            log::warn!("Could not set the network state of the tunnel: {err}");
+        }
     }
 
     fn complete(&self, request_id: u64, response: TunnelResponse) {
@@ -243,6 +250,15 @@ impl Drop for LibTunnel {
     }
 }
 
+fn check_response(arg: TunnelResponse) -> TunnelResponse {
+    match arg {
+        TunnelResponse::GetAccessToken(token) if token.contains('\0') => TunnelResponse::Error(
+            TunnelError::new(TunnelErrorCode::Internal, "The access token is invalid"),
+        ),
+        ret => ret,
+    }
+}
+
 fn complete_request(lib: &Library, tunnel: u64, request_id: u64, response: TunnelResponse) {
     let mut resp = octelium_response_t {
         result: OCTELIUM_OK,
@@ -252,7 +268,7 @@ fn complete_request(lib: &Library, tunnel: u64, request_id: u64, response: Tunne
     };
 
     let arg;
-    match response {
+    match check_response(response) {
         TunnelResponse::ApplyNetworkConfig => {}
         TunnelResponse::GetAccessToken(token) => {
             arg = get_cstring(token);
@@ -265,9 +281,12 @@ fn complete_request(lib: &Library, tunnel: u64, request_id: u64, response: Tunne
         }
     }
 
-    let ret = unsafe { (lib.tunnel_complete_request)(tunnel, request_id, &resp) };
-    if ret != OCTELIUM_OK {
-        log::debug!("Could not complete the tunnel request {request_id}: {ret}");
+    match lib.check(unsafe { (lib.tunnel_complete_request)(tunnel, request_id, &resp) }) {
+        Ok(()) => {}
+        Err(err) if err.code == TunnelErrorCode::NotFound => {
+            log::debug!("The tunnel request {request_id} has already expired");
+        }
+        Err(err) => log::warn!("Could not complete the tunnel request {request_id}: {err}"),
     }
 }
 
@@ -486,6 +505,31 @@ impl CGateway {
     }
 }
 
+fn check_config(arg: &TunnelConfig) -> std::result::Result<(), TunnelError> {
+    let networks = arg.state.addresses.iter().chain(&arg.state.cidr);
+    let gateways = arg.state.gateways.iter().flat_map(|itm| {
+        itm.addresses
+            .iter()
+            .chain(&itm.cid_rs)
+            .chain([&itm.id, &itm.hostname])
+            .chain(itm.wireguard.as_ref().map(|itm| &itm.public_key))
+    });
+
+    let is_invalid = std::iter::once(&arg.domain)
+        .chain(networks.flat_map(|itm| [&itm.v4, &itm.v6]))
+        .chain(gateways)
+        .chain(arg.state.dns.iter().flat_map(|itm| &itm.servers))
+        .any(|itm| itm.contains('\0'));
+    if is_invalid {
+        return Err(TunnelError::new(
+            TunnelErrorCode::InvalidArgument,
+            "The tunnel configuration has an invalid string",
+        ));
+    }
+
+    Ok(())
+}
+
 fn with_config<T>(arg: &TunnelConfig, f: impl FnOnce(&octelium_config_t) -> T) -> T {
     let state = &arg.state;
 
@@ -560,8 +604,23 @@ mod tests {
     }
 
     #[test]
-    fn test_with_config() {
-        let cfg = TunnelConfig {
+    fn test_check_response() {
+        let ret = check_response(TunnelResponse::GetAccessToken("a\0b".to_string()));
+        assert!(matches!(
+            ret,
+            TunnelResponse::Error(err) if err.code == TunnelErrorCode::Internal
+        ));
+
+        for arg in [
+            TunnelResponse::GetAccessToken("token".to_string()),
+            TunnelResponse::ApplyNetworkConfig,
+        ] {
+            assert_eq!(check_response(arg.clone()), arg);
+        }
+    }
+
+    fn get_config() -> TunnelConfig {
+        TunnelConfig {
             domain: "example.com".to_string(),
             state: ConnectionState {
                 mtu: 1280,
@@ -592,9 +651,43 @@ mod tests {
             tunnel_mode: TunnelMode::Quicv0,
             dns_mode: DnsMode::Full,
             mtu: 1300,
-        };
+        }
+    }
 
-        with_config(&cfg, |cfg| unsafe {
+    #[test]
+    fn test_check_config() {
+        assert!(check_config(&get_config()).is_ok());
+
+        let updates: [fn(&mut TunnelConfig); 7] = [
+            |cfg| cfg.domain.push('\0'),
+            |cfg| cfg.state.addresses[0].v6.push('\0'),
+            |cfg| {
+                cfg.state.cidr = Some(DualStackNetwork {
+                    v4: "\0".to_string(),
+                    v6: String::new(),
+                })
+            },
+            |cfg| cfg.state.gateways[0].addresses[1].push('\0'),
+            |cfg| cfg.state.gateways[0].hostname.push('\0'),
+            |cfg| {
+                let gw = &mut cfg.state.gateways[0];
+                gw.wireguard.as_mut().unwrap().public_key.push('\0');
+            },
+            |cfg| cfg.state.dns.as_mut().unwrap().servers[0].push('\0'),
+        ];
+        for update in updates {
+            let mut cfg = get_config();
+            update(&mut cfg);
+            assert_eq!(
+                check_config(&cfg).unwrap_err().code,
+                TunnelErrorCode::InvalidArgument
+            );
+        }
+    }
+
+    #[test]
+    fn test_with_config() {
+        with_config(&get_config(), |cfg| unsafe {
             assert_eq!(get_string(cfg.domain), "example.com");
 
             let prefs = &*cfg.preferences;

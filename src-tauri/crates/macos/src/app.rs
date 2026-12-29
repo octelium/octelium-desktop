@@ -55,19 +55,12 @@ impl AppClient {
 
         let operation_id = operation_id.to_string();
         tokio::spawn(async move {
-            let mut rx = client.subscribe();
-            let is_done = rx.wait_for(|_| {
-                client
-                    .get_operation(&operation_id)
-                    .map_or(true, |itm| itm.completed_at.is_some())
-            });
-
             let ret = tokio::select! {
-                _ = is_done => {
-                    login::cancel_login();
+                _ = client.wait_operation(&operation_id) => {
+                    login::cancel_login(&operation_id);
                     return;
                 }
-                ret = login::open_login_url(&action.url) => ret,
+                ret = login::open_login_url(&operation_id, &action.url) => ret,
             };
 
             let ret = match ret {

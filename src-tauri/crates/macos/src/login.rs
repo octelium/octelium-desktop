@@ -45,14 +45,15 @@ define_class!(
 type Reply = Rc<Cell<Option<oneshot::Sender<Result<Option<String>>>>>>;
 
 struct Session {
+    operation_id: String,
     session: Retained<ASWebAuthenticationSession>,
     reply: Reply,
     _context: Retained<PresentationContext>,
 }
 
 impl Session {
-    fn cancel(self) {
-        reply(&self.reply, Ok(None));
+    fn cancel(self, ret: Result<Option<String>>) {
+        reply(&self.reply, ret);
         unsafe { self.session.cancel() };
     }
 }
@@ -61,24 +62,44 @@ thread_local! {
     static SESSION: RefCell<Option<Session>> = const { RefCell::new(None) };
 }
 
-pub async fn open_login_url(url: &str) -> Result<Option<String>> {
+pub async fn open_login_url(operation_id: &str, url: &str) -> Result<Option<String>> {
     if !is_login_url_allowed(url) {
         return Err(Error::invalid_argument("The login URL is invalid"));
     }
 
     let (tx, rx) = oneshot::channel();
+    let operation_id = operation_id.to_string();
     let url = url.to_string();
-    DispatchQueue::main().exec_async(move || start(&url, tx));
+    DispatchQueue::main().exec_async({
+        let operation_id = operation_id.clone();
+        move || start(&operation_id, &url, tx)
+    });
 
-    rx.await.map_err(|_| Error::Canceled)?
+    let ret = rx.await.map_err(|_| Error::Canceled)?;
+    if !matches!(ret, Ok(None)) {
+        cancel_login(&operation_id);
+    }
+
+    ret
 }
 
-pub fn cancel_login() {
-    DispatchQueue::main().exec_async(|| {
-        if let Some(itm) = SESSION.take() {
-            itm.cancel();
+pub fn cancel_login(operation_id: &str) {
+    let operation_id = operation_id.to_string();
+    DispatchQueue::main().exec_async(move || {
+        let itm =
+            SESSION.with_borrow_mut(|itm| itm.take_if(|itm| itm.operation_id == operation_id));
+        if let Some(itm) = itm {
+            itm.cancel(Ok(None));
         }
     });
+}
+
+fn get_displaced_reply(cur: &str, next: &str) -> Result<Option<String>> {
+    if cur == next {
+        return Ok(None);
+    }
+
+    Err(Error::Canceled)
 }
 
 fn reply(arg: &Reply, ret: Result<Option<String>>) {
@@ -87,13 +108,14 @@ fn reply(arg: &Reply, ret: Result<Option<String>>) {
     }
 }
 
-fn start(url: &str, tx: oneshot::Sender<Result<Option<String>>>) {
+fn start(operation_id: &str, url: &str, tx: oneshot::Sender<Result<Option<String>>>) {
     let Some(mtm) = MainThreadMarker::new() else {
         return;
     };
 
     if let Some(itm) = SESSION.take() {
-        itm.cancel();
+        let ret = get_displaced_reply(&itm.operation_id, operation_id);
+        itm.cancel(ret);
     }
 
     let tx: Reply = Rc::new(Cell::new(Some(tx)));
@@ -133,6 +155,7 @@ fn start(url: &str, tx: oneshot::Sender<Result<Option<String>>>) {
         }
 
         SESSION.set(Some(Session {
+            operation_id: operation_id.to_string(),
             session,
             reply: tx,
             _context: context,
@@ -156,6 +179,12 @@ fn get_session_error(err: &NSError) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_get_displaced_reply() {
+        assert_eq!(get_displaced_reply("1", "1"), Ok(None));
+        assert_eq!(get_displaced_reply("1", "2"), Err(Error::Canceled));
+    }
 
     #[test]
     fn test_get_session_error() {

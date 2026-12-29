@@ -6,6 +6,7 @@ use tokio::time::Instant;
 
 use super::{Vpn, VpnState, VpnStatus};
 use crate::api::daemonv1::connection_status::State as ConnState;
+use crate::api::daemonv1::error::Code as ErrorCode;
 use crate::api::daemonv1::ConnectionStatus;
 use crate::client::Client;
 use crate::connector::{Connect, ConnectEvent, Connector};
@@ -47,11 +48,17 @@ impl VpnConnector {
 
             if !st.is_active() {
                 if was_active {
-                    return self
-                        .vpn
-                        .get_last_error()
-                        .await
-                        .map_or(Ok(()), |err| Err(Error::Daemon(err)));
+                    let Some(err) = self.vpn.get_last_error().await else {
+                        return Ok(());
+                    };
+
+                    if err.code() == ErrorCode::AuthenticationRequired {
+                        if let Err(err) = self.set_auto_connect(&conn.domain, false).await {
+                            log::warn!("Could not disable auto connect: {err}");
+                        }
+                    }
+
+                    return Err(Error::Daemon(err));
                 }
 
                 if Instant::now() >= start_deadline {
@@ -60,7 +67,7 @@ impl VpnConnector {
             } else {
                 was_active = true;
 
-                if let Some(event) = self.get_event(conn, &st).await {
+                if let Some(event) = self.get_event(conn, &st, last.as_ref()).await {
                     if last.as_ref() != Some(&event) {
                         conn.notify(event.clone());
                         last = Some(event);
@@ -83,7 +90,12 @@ impl VpnConnector {
         }
     }
 
-    async fn get_event(&self, conn: &Connect, st: &VpnStatus) -> Option<ConnectEvent> {
+    async fn get_event(
+        &self,
+        conn: &Connect,
+        st: &VpnStatus,
+        last: Option<&ConnectEvent>,
+    ) -> Option<ConnectEvent> {
         if st.state == VpnState::Disconnecting {
             return None;
         }
@@ -94,6 +106,7 @@ impl VpnConnector {
             .await
             .and_then(|itm| itm.domains.into_iter().find(|d| d.domain == conn.domain));
 
+        let has_state = state.is_some();
         if let Some(state) = state {
             let err = state.last_error.map(Error::Daemon);
             let connection = state.connection.unwrap_or_default();
@@ -108,11 +121,14 @@ impl VpnConnector {
             }
         }
 
-        Some(match st.state {
-            VpnState::Connected => ConnectEvent::Connected(ConnectionStatus::default()),
-            VpnState::Reasserting => ConnectEvent::Reconnecting(None, None),
-            _ => ConnectEvent::Connecting(None),
-        })
+        match (st.state, last) {
+            (VpnState::Connected, _) if has_state => None,
+            (VpnState::Connected, Some(ConnectEvent::Connected(_))) => None,
+            (VpnState::Connected, _) => Some(ConnectEvent::Connected(ConnectionStatus::default())),
+            (VpnState::Reasserting, Some(ConnectEvent::Reconnecting(..))) => None,
+            (VpnState::Reasserting, _) => Some(ConnectEvent::Reconnecting(None, None)),
+            _ => Some(ConnectEvent::Connecting(None)),
+        }
     }
 
     async fn stop(&self, domain: &str) -> Result<()> {
@@ -120,21 +136,32 @@ impl VpnConnector {
             return Ok(());
         }
 
-        self.vpn.stop().await?;
-
         let mut rx = self.vpn.subscribe();
-        let ret = tokio::time::timeout(
-            STOP_TIMEOUT,
-            rx.wait_for(|itm| !itm.is_active() || !itm.has_domain(domain)),
-        )
-        .await;
-        if ret.is_err() {
-            return Err(Error::internal(format!(
+
+        tokio::time::timeout(STOP_TIMEOUT, async {
+            self.vpn.stop().await?;
+
+            rx.wait_for(|itm| !itm.is_active() || !itm.has_domain(domain))
+                .await
+                .map(|_| ())
+                .map_err(|_| Error::internal("The VPN is no longer available"))
+        })
+        .await
+        .map_err(|_| {
+            Error::internal(format!(
                 "Timed out waiting for the VPN of {domain} to disconnect"
-            )));
+            ))
+        })?
+    }
+
+    async fn run(&self, conn: &Connect, needs_start: bool) -> Result<()> {
+        if needs_start {
+            self.vpn
+                .start(&conn.domain, &conn.opts, conn.auto_connect)
+                .await?;
         }
 
-        Ok(())
+        self.watch(conn).await
     }
 }
 
@@ -151,13 +178,8 @@ impl Connector for VpnConnector {
             )));
         }
 
-        if !st.is_active() || st.state == VpnState::Disconnecting {
-            self.vpn
-                .start(&conn.domain, &conn.opts, conn.auto_connect)
-                .await?;
-        }
-
-        let ret = conn.job.run(self.watch(conn)).await;
+        let needs_start = !st.is_active() || st.state == VpnState::Disconnecting;
+        let ret = conn.job.run(self.run(conn, needs_start)).await;
 
         if conn.job.is_canceled() {
             if let Err(err) = self.stop(&conn.domain).await {
@@ -179,6 +201,10 @@ impl Connector for VpnConnector {
         }
 
         self.vpn.set_on_demand(arg).await
+    }
+
+    async fn disconnect(&self, domain: &str) -> Result<()> {
+        self.stop(domain).await
     }
 }
 

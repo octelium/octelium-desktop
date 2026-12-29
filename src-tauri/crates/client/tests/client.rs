@@ -1,7 +1,7 @@
 mod common;
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
@@ -17,20 +17,24 @@ use octelium_client::api::daemonv1::operation::State as OperationState;
 use octelium_client::api::daemonv1::{
     action, AuthenticateRequest, ConnectionOptions, DomainSettings, DomainState, Operation,
 };
-use octelium_client::api::userv1::connect_response::{AddGateway, Event};
-use octelium_client::api::userv1::Gateway;
+use octelium_client::api::userv1::connect_response::{AddGateway, Event, UpdateDns};
+use octelium_client::api::userv1::{Dns, Gateway};
 use octelium_client::auth::Callback;
 use octelium_client::connector::{Connector, TunnelConnector};
 use octelium_client::db::Db;
+use octelium_client::error::Result;
 use octelium_client::network::NetworkState;
 use octelium_client::spec::TunnelSpec;
 use octelium_client::tunnel::{
     NetworkConfig, TunnelError, TunnelErrorCode, TunnelHost, TunnelRequest, TunnelResponse,
     TunnelState,
 };
-use octelium_client::{Client, ClientOpts, Error};
+use octelium_client::{Client, ClientOpts};
 use prost::Message;
 use tempfile::TempDir;
+use tokio::sync::Semaphore;
+use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
 use tonic::Code;
 
 struct Env {
@@ -71,6 +75,10 @@ impl Env {
 
     fn client(&self) -> Client {
         Client::new(self.get_opts()).unwrap()
+    }
+
+    fn db(&self) -> Db {
+        self.get_opts().db
     }
 
     async fn authenticated_client(&self) -> Client {
@@ -308,6 +316,103 @@ async fn test_cancel_authentication() {
 }
 
 #[tokio::test]
+async fn test_cancel_committed_authentication() {
+    let env = Env::new().await;
+    let c = env.client();
+
+    let gate = Arc::new(Semaphore::new(0));
+    env.cluster.state.lock().unwrap().status_gate = Some(gate.clone());
+
+    let op = c.authenticate(get_token_request()).await.unwrap();
+    wait_for(|| (!c.get_operation(&op.id).unwrap().cancellable).then_some(())).await;
+    assert_eq!(
+        c.cancel_operation(&op.id).unwrap_err().code(),
+        Some(Code::FailedPrecondition)
+    );
+    gate.add_permits(1);
+    assert_eq!(wait_op(&c, &op).await.state(), OperationState::Succeeded);
+    assert_eq!(auth_state(&c), AuthState::Authenticated);
+
+    env.cluster.state.lock().unwrap().status_gate = Some(Arc::new(Semaphore::new(0)));
+    let op = c.authenticate(get_token_request()).await.unwrap();
+    wait_for(|| (!c.get_operation(&op.id).unwrap().cancellable).then_some(())).await;
+    let ret = c.logout(DOMAIN).unwrap();
+    assert_eq!(
+        c.get_operation(&op.id).unwrap().state(),
+        OperationState::Canceled
+    );
+    assert_eq!(wait_op(&c, &ret).await.state(), OperationState::Succeeded);
+    assert_eq!(auth_state(&c), AuthState::LoggedOut);
+    assert!(env.db().get_session_token(DOMAIN).unwrap().is_none());
+}
+
+#[tokio::test]
+async fn test_superseded_authentication() {
+    let env = Env::new().await;
+    let c = env.client();
+
+    for _ in 0..20 {
+        let op1 = c
+            .authenticate(get_request(AuthenticateType::Browser(Browser::default())))
+            .await
+            .unwrap();
+        c.cancel_operation(&op1.id).unwrap();
+        let op2 = c
+            .authenticate(get_request(AuthenticateType::Browser(Browser::default())))
+            .await
+            .unwrap();
+
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        assert_eq!(auth_state(&c), AuthState::Authenticating);
+        c.cancel_operation(&op2.id).unwrap();
+        wait_for(|| (auth_state(&c) == AuthState::LoggedOut).then_some(())).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_wait_operation() {
+    let env = Env::new().await;
+    let c = env.client();
+    c.wait_operation("unknown").await;
+
+    for _ in 0..50 {
+        let op = c
+            .authenticate(get_request(AuthenticateType::Browser(Browser::default())))
+            .await
+            .unwrap();
+
+        let tasks: Vec<_> = (0..4)
+            .map(|_| {
+                let c = c.clone();
+                let id = op.id.clone();
+                tokio::spawn(async move { c.wait_operation(&id).await })
+            })
+            .collect();
+        let updates: Vec<_> = (0..4)
+            .map(|_| {
+                let c = c.clone();
+                tokio::spawn(async move {
+                    c.update_domain_settings(DOMAIN, Some(DomainSettings::default()))
+                        .await
+                })
+            })
+            .collect();
+
+        c.cancel_operation(&op.id).unwrap();
+        for itm in tasks {
+            tokio::time::timeout(Duration::from_secs(10), itm)
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        for itm in updates {
+            itm.await.unwrap().unwrap();
+        }
+        wait_for(|| (auth_state(&c) == AuthState::LoggedOut).then_some(())).await;
+    }
+}
+
+#[tokio::test]
 async fn test_connect() {
     let env = Env::new().await;
     let c = env.authenticated_client().await;
@@ -410,7 +515,7 @@ struct FakeHost;
 
 #[tonic::async_trait]
 impl TunnelHost for FakeHost {
-    async fn apply(&self, domain: &str, spec: &TunnelSpec) -> Result<(), Error> {
+    async fn apply(&self, domain: &str, spec: &TunnelSpec) -> Result<()> {
         assert_eq!(domain, DOMAIN);
 
         if spec.mtu == 1300 {
@@ -604,12 +709,144 @@ async fn test_revoked_session() {
     );
     assert_eq!(auth_state(&c), AuthState::LoggedOut);
 
-    env.cluster.close_connections(Code::Unauthenticated);
     wait_conn(&c, ConnState::Disconnected).await;
+    assert!(env.tunnels.last().is_closed());
     assert_eq!(
         get_domain(&c).last_error.unwrap().code(),
         ErrorCode::AuthenticationRequired
     );
+}
+
+#[tokio::test]
+async fn test_unavailable_session() {
+    let env = Env::new().await;
+    let c = env.authenticated_client().await;
+    let op = c.connect(DOMAIN, None).unwrap();
+    wait_op(&c, &op).await;
+
+    env.cluster.state.lock().unwrap().refresh_err = Some(Code::Unavailable);
+    assert_eq!(
+        c.get_api_credential(DOMAIN, true).await.unwrap_err().code(),
+        Some(Code::Unavailable)
+    );
+    assert_eq!(auth_state(&c), AuthState::Authenticated);
+    assert_eq!(conn_state(&c), ConnState::Connected);
+    assert!(!env.tunnels.last().is_closed());
+}
+
+#[tokio::test]
+async fn test_expired_session() {
+    let env = Env::new().await;
+    let c = env.authenticated_client().await;
+    let op = c.connect(DOMAIN, None).unwrap();
+    wait_op(&c, &op).await;
+
+    env.db().delete_session_token(DOMAIN).unwrap();
+    assert_eq!(auth_state(&c), AuthState::LoggedOut);
+    wait_conn(&c, ConnState::Disconnected).await;
+    assert!(env.tunnels.last().is_closed());
+}
+
+#[tokio::test]
+async fn test_rejected_access_token() {
+    let env = Env::new().await;
+    let c = env.authenticated_client().await;
+
+    env.cluster.state.lock().unwrap().rejected_token = Some("access-1".to_string());
+    let op = c.connect(DOMAIN, None).unwrap();
+    assert_eq!(wait_op(&c, &op).await.state(), OperationState::Succeeded);
+    assert_eq!(env.cluster.state.lock().unwrap().session, 2);
+    let op = c.disconnect(DOMAIN).unwrap();
+    wait_op(&c, &op).await;
+
+    {
+        let mut st = env.cluster.state.lock().unwrap();
+        st.connect_err = Some(Code::Unauthenticated);
+    }
+    let op = c.connect(DOMAIN, None).unwrap();
+    let op = wait_op(&c, &op).await;
+    assert_eq!(op.state(), OperationState::Failed);
+    assert_eq!(op.error.unwrap().code(), ErrorCode::AuthenticationRequired);
+    assert_eq!(env.cluster.state.lock().unwrap().session, 3);
+}
+
+#[tokio::test]
+async fn test_rejected_access_token_rate_limited() {
+    let env = Env::new().await;
+    let c = env.authenticated_client().await;
+
+    {
+        let mut st = env.cluster.state.lock().unwrap();
+        st.rejected_token = Some("access-1".to_string());
+        st.refresh_err = Some(Code::AlreadyExists);
+    }
+    let op = c.connect(DOMAIN, None).unwrap();
+    wait_for(|| get_domain(&c).last_error).await;
+    assert_eq!(conn_state(&c), ConnState::Connecting);
+    assert_eq!(auth_state(&c), AuthState::Authenticated);
+    assert_eq!(
+        c.get_api_credential(DOMAIN, true)
+            .await
+            .unwrap()
+            .access_token,
+        "access-1"
+    );
+
+    env.cluster.state.lock().unwrap().refresh_err = None;
+    c.network().set(NetworkState {
+        is_available: true,
+        id: "network".to_string(),
+    });
+    assert_eq!(wait_op(&c, &op).await.state(), OperationState::Succeeded);
+}
+
+#[tokio::test]
+async fn test_rejected_config() {
+    let env = Env::new().await;
+    let c = env.authenticated_client().await;
+    let op = c.connect(DOMAIN, None).unwrap();
+    wait_op(&c, &op).await;
+
+    let tunnel = env.tunnels.last();
+    let send_dns = |arg: &str| {
+        env.cluster.send(Event::UpdateDns(UpdateDns {
+            dns: Some(Dns {
+                servers: vec![arg.to_string()],
+            }),
+        }))
+    };
+    let get_servers = || {
+        get_domain(&c)
+            .connection
+            .and_then(|itm| itm.dns)
+            .unwrap()
+            .servers
+    };
+
+    *tunnel.config_err.lock().unwrap() = Some(TunnelError::new(
+        TunnelErrorCode::InvalidArgument,
+        "Invalid configuration",
+    ));
+    send_dns("invalid");
+    wait_for(|| (tunnel.configs.lock().unwrap().len() == 2).then_some(())).await;
+    *tunnel.config_err.lock().unwrap() = None;
+    assert!(get_servers().is_empty());
+
+    env.cluster.send(Event::AddGateway(AddGateway {
+        gateway: Some(Gateway {
+            id: "gw".to_string(),
+            ..Default::default()
+        }),
+    }));
+    wait_for(|| (tunnel.configs.lock().unwrap().len() == 3).then_some(())).await;
+    {
+        let configs = tunnel.configs.lock().unwrap();
+        assert_eq!(configs[2].state.gateways.len(), 1);
+        assert!(configs[2].state.dns.is_none());
+    }
+
+    send_dns("100.64.0.53");
+    wait_for(|| (get_servers() == ["100.64.0.53"]).then_some(())).await;
 }
 
 #[tokio::test]
@@ -627,6 +864,7 @@ async fn test_get_api_credential() {
     env.cluster.state.lock().unwrap().expires_in = 1;
     let ret = c.get_api_credential(DOMAIN, true).await.unwrap();
     assert_eq!(ret.access_token, "access-3");
+    tokio::time::sleep(Duration::from_millis(600)).await;
     let ret = c.get_api_credential(DOMAIN, false).await.unwrap();
     assert_eq!(ret.access_token, "access-4");
 
@@ -656,6 +894,149 @@ async fn test_renewed_by_another_client() {
     let op = c2.logout(DOMAIN).unwrap();
     wait_op(&c2, &op).await;
     assert_eq!(auth_state(&c1), AuthState::LoggedOut);
+}
+
+async fn start_renewal(env: &Env, c: &Client) -> (Arc<Semaphore>, JoinHandle<Result<String>>) {
+    let gate = Arc::new(Semaphore::new(0));
+    let session = {
+        let mut st = env.cluster.state.lock().unwrap();
+        st.refresh_gate = Some(gate.clone());
+        st.session
+    };
+
+    let c = c.clone();
+    let task = tokio::spawn(async move {
+        c.get_api_credential(DOMAIN, true)
+            .await
+            .map(|itm| itm.access_token)
+    });
+    wait_for(|| (env.cluster.state.lock().unwrap().session > session).then_some(())).await;
+
+    (gate, task)
+}
+
+#[tokio::test]
+async fn test_concurrent_renewal() {
+    let env = Env::new().await;
+    let c1 = env.authenticated_client().await;
+    let c2 = env.client();
+
+    let (gate, task) = start_renewal(&env, &c1).await;
+    let itm = c2.clone();
+    let other = tokio::spawn(async move { itm.get_api_credential(DOMAIN, true).await });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!other.is_finished());
+    gate.add_permits(1);
+
+    assert_eq!(task.await.unwrap().unwrap(), "access-2");
+    assert_eq!(other.await.unwrap().unwrap().access_token, "access-2");
+    assert_eq!(env.cluster.state.lock().unwrap().session, 2);
+    assert_eq!(auth_state(&c1), AuthState::Authenticated);
+    assert_eq!(auth_state(&c2), AuthState::Authenticated);
+}
+
+#[tokio::test]
+async fn test_canceled_renewal() {
+    let env = Env::new().await;
+    let c = env.authenticated_client().await;
+
+    let (gate, task) = start_renewal(&env, &c).await;
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
+    gate.add_permits(1);
+
+    let ret = c.get_api_credential(DOMAIN, false).await.unwrap();
+    assert_eq!(ret.access_token, "access-2");
+    assert_eq!(auth_state(&c), AuthState::Authenticated);
+}
+
+#[tokio::test]
+async fn test_replaced_during_renewal() {
+    let env = Env::new().await;
+    let c1 = env.authenticated_client().await;
+    let c2 = env.client();
+
+    let (gate, task) = start_renewal(&env, &c2).await;
+    env.cluster.state.lock().unwrap().expires_in = 7200;
+    let op = c1.authenticate(get_token_request()).await.unwrap();
+    assert_eq!(wait_op(&c1, &op).await.state(), OperationState::Succeeded);
+    gate.add_permits(1);
+
+    assert_eq!(task.await.unwrap().unwrap(), "access-3");
+    let token = env.db().get_session_token(DOMAIN).unwrap().unwrap();
+    assert_eq!(token.refresh_token, "refresh-3");
+
+    let expires_at = c2
+        .get_api_credential(DOMAIN, false)
+        .await
+        .unwrap()
+        .expires_at;
+    let expires_at = SystemTime::try_from(expires_at.unwrap()).unwrap();
+    assert!(expires_at > SystemTime::now() + Duration::from_secs(7000));
+}
+
+#[tokio::test]
+async fn test_logout_during_renewal() {
+    let env = Env::new().await;
+    let c1 = env.authenticated_client().await;
+    let c2 = env.client();
+
+    let (gate, task) = start_renewal(&env, &c2).await;
+    let op = c1.logout(DOMAIN).unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    gate.add_permits(1);
+
+    assert_eq!(wait_op(&c1, &op).await.state(), OperationState::Succeeded);
+    let _ = task.await.unwrap();
+    assert_eq!(env.cluster.state.lock().unwrap().logouts, 1);
+    assert!(env.db().get_session_token(DOMAIN).unwrap().is_none());
+    assert_eq!(auth_state(&c1), AuthState::LoggedOut);
+    assert_eq!(auth_state(&c2), AuthState::LoggedOut);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn test_concurrent_deletion() {
+    let env = Env::new().await;
+    let c = env.client();
+    let is_done = CancellationToken::new();
+
+    let reader = std::thread::spawn({
+        let c = c.clone();
+        let is_done = is_done.clone();
+        move || {
+            while !is_done.is_cancelled() {
+                c.get_status();
+            }
+        }
+    });
+
+    for _ in 0..30 {
+        c.update_domain_settings(DOMAIN, Some(DomainSettings::default()))
+            .await
+            .unwrap();
+
+        let itm = c.clone();
+        let update = tokio::spawn(async move {
+            itm.update_domain_settings(DOMAIN, Some(DomainSettings::default()))
+                .await
+        });
+        let op = c.delete_domain(DOMAIN).unwrap();
+        c.wait_operation(&op.id).await;
+        let _ = update.await.unwrap();
+
+        let has_domain = !c.get_status().domains.is_empty();
+        assert_eq!(env.db().get(DOMAIN).unwrap().is_some(), has_domain);
+
+        if has_domain {
+            let op = c.delete_domain(DOMAIN).unwrap();
+            c.wait_operation(&op.id).await;
+        }
+        assert!(c.get_status().domains.is_empty());
+        assert!(env.db().list().unwrap().is_empty());
+    }
+
+    is_done.cancel();
+    reader.join().unwrap();
 }
 
 #[tokio::test]

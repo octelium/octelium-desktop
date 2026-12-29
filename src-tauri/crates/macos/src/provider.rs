@@ -156,7 +156,6 @@ impl PacketTunnelProvider {
             done: CancellationToken::new(),
         };
 
-        let opts = options.and_then(get_connection_options);
         let provider = Arc::new(TunnelProvider {
             provider: Shared(self.retain()),
             handler: Mutex::new(Some(Shared(handler))),
@@ -165,15 +164,12 @@ impl PacketTunnelProvider {
                 .unwrap_or_default(),
         });
 
-        let Some(domain) = options
-            .and_then(get_domain)
-            .or_else(|| self.get_configured_domain())
-        else {
-            provider.on_started(Err(VpnError::new(
-                VpnErrorCode::MissingDomain,
-                "No Cluster domain is configured for this VPN",
-            )));
-            return;
+        let (domain, opts) = match get_start_options(options, self.get_configured_domain()) {
+            Ok(ret) => ret,
+            Err(err) => {
+                provider.on_started(Err(err));
+                return;
+            }
         };
 
         log::info!("Starting the tunnel of {domain}");
@@ -352,23 +348,72 @@ fn new_client(host: Arc<dyn TunnelHost>) -> std::result::Result<Client, VpnError
     .map_err(get_state_err)
 }
 
-fn get_domain(arg: &NSDictionary<NSString, NSObject>) -> Option<String> {
-    get_option::<NSString>(arg, DOMAIN_KEY)
-        .map(|itm| itm.to_string())
-        .filter(|itm| !itm.is_empty())
+fn get_start_options(
+    arg: Option<&NSDictionary<NSString, NSObject>>,
+    configured_domain: Option<String>,
+) -> std::result::Result<(String, Option<ConnectionOptions>), VpnError> {
+    let (domain, opts) = match arg {
+        Some(arg) => (get_domain(arg)?, get_connection_options(arg)?),
+        None => (None, None),
+    };
+
+    if let (Some(domain), Some(configured)) = (&domain, &configured_domain) {
+        if domain != configured {
+            return Err(VpnError::new(
+                VpnErrorCode::InvalidConfiguration,
+                format!("This VPN is configured for {configured} instead of {domain}"),
+            ));
+        }
+    }
+
+    let domain = domain.or(configured_domain).ok_or_else(|| {
+        VpnError::new(
+            VpnErrorCode::MissingDomain,
+            "No Cluster domain is configured for this VPN",
+        )
+    })?;
+
+    Ok((domain, opts))
 }
 
-fn get_connection_options(arg: &NSDictionary<NSString, NSObject>) -> Option<ConnectionOptions> {
-    let data = get_option::<NSData>(arg, CONNECTION_OPTIONS_KEY)?;
-    ConnectionOptions::decode(data.to_vec().as_slice()).ok()
+fn get_domain(
+    arg: &NSDictionary<NSString, NSObject>,
+) -> std::result::Result<Option<String>, VpnError> {
+    Ok(get_option::<NSString>(arg, DOMAIN_KEY)?
+        .map(|itm| itm.to_string())
+        .filter(|itm| !itm.is_empty()))
+}
+
+fn get_connection_options(
+    arg: &NSDictionary<NSString, NSObject>,
+) -> std::result::Result<Option<ConnectionOptions>, VpnError> {
+    get_option::<NSData>(arg, CONNECTION_OPTIONS_KEY)?
+        .map(|itm| {
+            ConnectionOptions::decode(itm.to_vec().as_slice())
+                .map_err(|_| get_option_error(CONNECTION_OPTIONS_KEY))
+        })
+        .transpose()
 }
 
 fn get_option<T: objc2::DowncastTarget>(
     arg: &NSDictionary<NSString, NSObject>,
     key: &str,
-) -> Option<Retained<T>> {
-    let ret: Retained<AnyObject> = arg.objectForKey(&NSString::from_str(key))?.into();
-    ret.downcast::<T>().ok()
+) -> std::result::Result<Option<Retained<T>>, VpnError> {
+    let Some(ret) = arg.objectForKey(&NSString::from_str(key)) else {
+        return Ok(None);
+    };
+
+    let ret: Retained<AnyObject> = ret.into();
+    ret.downcast::<T>()
+        .map(Some)
+        .map_err(|_| get_option_error(key))
+}
+
+fn get_option_error(key: &str) -> VpnError {
+    VpnError::new(
+        VpnErrorCode::InvalidConfiguration,
+        format!("The {key} start option of the VPN is invalid"),
+    )
 }
 
 fn get_ns_error(err: &VpnError) -> Retained<NSError> {
@@ -457,7 +502,14 @@ mod tests {
     }
 
     #[test]
-    fn test_get_options() {
+    fn test_get_start_options() {
+        let get_code = |arg: Option<&NSDictionary<NSString, NSObject>>,
+                        configured: Option<&str>| {
+            get_start_options(arg, configured.map(str::to_string))
+                .unwrap_err()
+                .code
+        };
+
         let domain = NSString::from_str("example.com");
         let opts = NSData::with_bytes(
             &ConnectionOptions {
@@ -474,15 +526,38 @@ mod tests {
             &[domain.as_ref() as &NSObject, opts.as_ref() as &NSObject],
         );
 
-        assert_eq!(get_domain(&options).as_deref(), Some("example.com"));
-        assert_eq!(get_connection_options(&options).unwrap().mtu, 1300);
-
-        let options = NSDictionary::<NSString, NSObject>::from_slices(
-            &[&*NSString::from_str(DOMAIN_KEY)],
-            &[opts.as_ref() as &NSObject],
+        for configured in [None, Some("example.com")] {
+            let (domain, opts) =
+                get_start_options(Some(&options), configured.map(str::to_string)).unwrap();
+            assert_eq!(domain, "example.com");
+            assert_eq!(opts.unwrap().mtu, 1300);
+        }
+        assert_eq!(
+            get_code(Some(&options), Some("example.org")),
+            VpnErrorCode::InvalidConfiguration
         );
-        assert_eq!(get_domain(&options), None);
-        assert_eq!(get_connection_options(&options), None);
+
+        assert_eq!(
+            get_start_options(None, Some("example.com".to_string())),
+            Ok(("example.com".to_string(), None))
+        );
+        assert_eq!(get_code(None, None), VpnErrorCode::MissingDomain);
+
+        let invalid = NSData::with_bytes(&[0xff]);
+        for (key, value) in [
+            (DOMAIN_KEY, opts.as_ref() as &NSObject),
+            (CONNECTION_OPTIONS_KEY, domain.as_ref() as &NSObject),
+            (CONNECTION_OPTIONS_KEY, invalid.as_ref() as &NSObject),
+        ] {
+            let options = NSDictionary::<NSString, NSObject>::from_slices(
+                &[&*NSString::from_str(key)],
+                &[value],
+            );
+            assert_eq!(
+                get_code(Some(&options), Some("example.com")),
+                VpnErrorCode::InvalidConfiguration
+            );
+        }
     }
 
     #[test]

@@ -24,7 +24,7 @@ use octelium_client::tunnel::{
     TunnelState, TunnelStatus,
 };
 use tokio::net::TcpListener;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Semaphore};
 use tokio_stream::wrappers::{TcpListenerStream, UnboundedReceiverStream};
 use tokio_stream::Stream;
 use tonic::transport::{Endpoint, Server};
@@ -43,6 +43,10 @@ pub struct ClusterState {
     pub expires_in: i64,
     pub needs_legacy_register: bool,
     pub connect_err: Option<Code>,
+    pub refresh_err: Option<Code>,
+    pub rejected_token: Option<String>,
+    pub refresh_gate: Option<Arc<Semaphore>>,
+    pub status_gate: Option<Arc<Semaphore>>,
     pub connection: ConnectionState,
     pub code_verifiers: Vec<Vec<u8>>,
     pub devices: Vec<authv1::register_device_request::Info>,
@@ -177,9 +181,17 @@ impl AuthService for Cluster {
         &self,
         req: Request<authv1::AuthenticateWithRefreshTokenRequest>,
     ) -> std::result::Result<Response<authv1::SessionToken>, Status> {
-        let mut st = self.state.lock().unwrap();
-        st.check(&req, "x-octelium-refresh-token", "refresh")?;
-        Ok(Response::new(st.issue()))
+        let (ret, gate) = {
+            let mut st = self.state.lock().unwrap();
+            st.check(&req, "x-octelium-refresh-token", "refresh")?;
+            if let Some(code) = st.refresh_err {
+                return Err(Status::new(code, "Could not refresh"));
+            }
+            (st.issue(), st.refresh_gate.clone())
+        };
+        wait_gate(gate).await;
+
+        Ok(Response::new(ret))
     }
 
     async fn logout(
@@ -234,10 +246,12 @@ impl UserService for Cluster {
         &self,
         req: Request<userv1::GetStatusRequest>,
     ) -> std::result::Result<Response<userv1::GetStatusResponse>, Status> {
-        self.state
-            .lock()
-            .unwrap()
-            .check(&req, "x-octelium-auth", "access")?;
+        let gate = {
+            let st = self.state.lock().unwrap();
+            st.check(&req, "x-octelium-auth", "access")?;
+            st.status_gate.clone()
+        };
+        wait_gate(gate).await;
 
         Ok(Response::new(userv1::GetStatusResponse {
             domain: DOMAIN.to_string(),
@@ -269,6 +283,11 @@ impl UserService for Cluster {
         {
             let st = self.state.lock().unwrap();
             st.check(&req, "x-octelium-auth", "access")?;
+            if let Some(token) = &st.rejected_token {
+                if req.metadata().get("x-octelium-auth").unwrap() == token.as_str() {
+                    return Err(Status::unauthenticated("The access token is rejected"));
+                }
+            }
             if let Some(code) = st.connect_err {
                 return Err(Status::new(code, "Could not connect"));
             }
@@ -296,10 +315,17 @@ impl UserService for Cluster {
     }
 }
 
+async fn wait_gate(arg: Option<Arc<Semaphore>>) {
+    if let Some(gate) = arg {
+        let _ = gate.acquire().await;
+    }
+}
+
 pub struct FakeTunnel {
     pub domain: String,
     pub handler: Arc<dyn TunnelHandler>,
     pub configs: Mutex<Vec<TunnelConfig>>,
+    pub config_err: Mutex<Option<TunnelError>>,
     pub networks: Mutex<Vec<NetworkState>>,
     pub responses: Mutex<Vec<(u64, TunnelResponse)>>,
     pub is_closed: Mutex<bool>,
@@ -323,6 +349,9 @@ impl FakeTunnel {
 impl Tunnel for FakeTunnel {
     fn set_config(&self, config: &TunnelConfig) -> std::result::Result<(), TunnelError> {
         self.configs.lock().unwrap().push(config.clone());
+        if let Some(err) = self.config_err.lock().unwrap().clone() {
+            return Err(err);
+        }
 
         if self.needs_connected {
             self.set_status(TunnelState::Connecting, None);
@@ -373,6 +402,7 @@ impl TunnelFactory for FakeTunnels {
             domain: domain.to_string(),
             handler,
             configs: Mutex::default(),
+            config_err: Mutex::default(),
             networks: Mutex::default(),
             responses: Mutex::default(),
             is_closed: Mutex::default(),

@@ -89,9 +89,11 @@ npm run tauri build -- --target universal-apple-darwin --bundles app --no-sign -
 
 APP="${OUT_DIR}/Octelium Desktop.app"
 APPEX="${APP}/Contents/PlugIns/OcteliumTunnel.appex"
+PKG="${OUT_DIR}/Octelium_${VERSION}_${BUILD_NUMBER}.pkg"
 
-rm -rf "${OUT_DIR}"
 mkdir -p "${OUT_DIR}"
+rm -rf "${APP}"
+rm -f "${PKG}"
 ditto "src-tauri/target/universal-apple-darwin/release/bundle/macos/Octelium Desktop.app" "${APP}"
 
 mkdir -p "${APP}/Contents/Frameworks" "${APPEX}/Contents/MacOS" "${APPEX}/Contents/Resources"
@@ -129,8 +131,9 @@ codesign "${SIGN_ARGS[@]}" --entitlements "${WORK_DIR}/App.entitlements" "${APP}
 "${ROOT}/scripts/check-appstore.sh" "${APP}"
 
 if [ -n "${INSTALLER_IDENTITY}" ]; then
-  productbuild --component "${APP}" /Applications --sign "${INSTALLER_IDENTITY}" \
-    "${OUT_DIR}/Octelium_${VERSION}_${BUILD_NUMBER}.pkg"
+  productbuild --component "${APP}" /Applications --sign "${INSTALLER_IDENTITY}" "${PKG}"
 fi
+
+cp "${WORK_DIR}/LIBOCTELIUM_COMMIT" "${OUT_DIR}/LIBOCTELIUM_COMMIT"
 
 echo "Built the App Store application into ${OUT_DIR}"

@@ -10,7 +10,7 @@ use octelium_client::api::daemonv1::authenticate_request::{
 use octelium_client::api::daemonv1::authentication_status::State as AuthState;
 use octelium_client::api::daemonv1::connection_status::State as ConnState;
 use octelium_client::api::daemonv1::error::Code as ErrorCode;
-use octelium_client::api::daemonv1::operation::State as OperationState;
+use octelium_client::api::daemonv1::operation::{State as OperationState, Type as OperationType};
 use octelium_client::api::daemonv1::{
     self, AuthenticateRequest, ConnectionOptions, DomainSettings, DomainState, GetStatusResponse,
     Operation,
@@ -44,6 +44,9 @@ struct FakeVpn {
     extension: Mutex<Option<Extension>>,
     last_err: Mutex<Option<daemonv1::Error>>,
     is_denied: Mutex<bool>,
+    is_start_pending: Mutex<bool>,
+    is_stop_denied: Mutex<bool>,
+    is_unresponsive: Mutex<bool>,
     starts: Mutex<Vec<(ConnectionOptions, bool)>>,
 }
 
@@ -127,6 +130,10 @@ impl Vpn for SharedVpn {
             return Err(Error::status(Code::PermissionDenied, "Permission denied"));
         }
 
+        if *self.0.is_start_pending.lock().unwrap() {
+            std::future::pending::<()>().await;
+        }
+
         self.0
             .starts
             .lock()
@@ -142,6 +149,10 @@ impl Vpn for SharedVpn {
     }
 
     async fn stop(&self) -> Result<()> {
+        if *self.0.is_stop_denied.lock().unwrap() {
+            return Err(Error::internal("Could not save the VPN configuration"));
+        }
+
         self.set_on_demand(false).await?;
 
         if let Some(itm) = self.0.extension.lock().unwrap().as_ref() {
@@ -158,6 +169,10 @@ impl Vpn for SharedVpn {
     }
 
     async fn get_status(&self) -> Option<GetStatusResponse> {
+        if *self.0.is_unresponsive.lock().unwrap() {
+            return None;
+        }
+
         let client = self
             .0
             .extension
@@ -196,6 +211,9 @@ impl Env {
                 extension: Mutex::default(),
                 last_err: Mutex::default(),
                 is_denied: Mutex::default(),
+                is_start_pending: Mutex::default(),
+                is_stop_denied: Mutex::default(),
+                is_unresponsive: Mutex::default(),
                 starts: Mutex::default(),
             }),
             cluster,
@@ -222,6 +240,21 @@ impl Env {
         let c = self.client();
         authenticate(&c, DOMAIN).await;
         c
+    }
+
+    fn provider_client(&self) -> Client {
+        self.vpn
+            .extension
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .client
+            .clone()
+    }
+
+    fn is_active(&self) -> bool {
+        self.vpn.status.borrow().is_active()
     }
 
     fn is_on_demand(&self) -> bool {
@@ -364,7 +397,6 @@ async fn test_vpn_revoked_session() {
 
     env.cluster.state.lock().unwrap().is_revoked = true;
     assert!(c.get_api_credential(DOMAIN, true).await.is_err());
-    env.cluster.close_connections(Code::Unauthenticated);
 
     wait_conn(&c, ConnState::Disconnected).await;
     let state = get_domain(&c);
@@ -373,6 +405,162 @@ async fn test_vpn_revoked_session() {
         ErrorCode::AuthenticationRequired
     );
     assert_eq!(state.authentication.unwrap().state(), AuthState::LoggedOut);
+    assert!(!env.is_active());
+}
+
+#[tokio::test]
+async fn test_vpn_provider_revoked_session() {
+    let env = Env::new(true).await;
+    let c = env.authenticated_client().await;
+    c.update_domain_settings(
+        DOMAIN,
+        Some(DomainSettings {
+            auto_connect: true,
+            ..Default::default()
+        }),
+    )
+    .await
+    .unwrap();
+    wait_conn(&c, ConnState::Connected).await;
+    assert!(env.is_on_demand());
+
+    env.cluster.state.lock().unwrap().is_revoked = true;
+    let provider = env.provider_client();
+    assert!(provider.get_api_credential(DOMAIN, true).await.is_err());
+
+    wait_conn(&provider, ConnState::Disconnected).await;
+    wait_conn(&c, ConnState::Disconnected).await;
+    let state = get_domain(&c);
+    assert_eq!(
+        state.last_error.unwrap().code(),
+        ErrorCode::AuthenticationRequired
+    );
+    assert_eq!(state.authentication.unwrap().state(), AuthState::LoggedOut);
+    wait_for(|| (!env.is_active()).then_some(())).await;
+    assert!(!env.is_on_demand());
+    assert!(env.vpn.tunnels.last().is_closed());
+}
+
+#[tokio::test]
+async fn test_vpn_teardown_without_monitor() {
+    for typ in [
+        OperationType::Disconnect,
+        OperationType::Logout,
+        OperationType::Delete,
+    ] {
+        let env = Env::new(true).await;
+        let c = env.authenticated_client().await;
+        authenticate(&c, "example.org").await;
+        authenticate(&c, DOMAIN).await;
+        let op = c.connect(DOMAIN, None).unwrap();
+        wait_op(&c, &op).await;
+
+        let c = env.client();
+        assert_eq!(conn_state(&c), ConnState::Disconnected);
+
+        let op = c.disconnect("example.org").unwrap();
+        assert_eq!(wait_op(&c, &op).await.state(), OperationState::Succeeded);
+        assert!(env.is_active());
+
+        let op = match typ {
+            OperationType::Disconnect => c.disconnect(DOMAIN),
+            OperationType::Logout => c.logout(DOMAIN),
+            _ => c.delete_domain(DOMAIN),
+        }
+        .unwrap();
+        assert_eq!(wait_op(&c, &op).await.state(), OperationState::Succeeded);
+        assert!(!env.is_active(), "{typ:?}");
+        assert!(env.vpn.tunnels.last().is_closed());
+    }
+}
+
+#[tokio::test]
+async fn test_vpn_teardown_failure() {
+    let env = Env::new(true).await;
+    let c = env.authenticated_client().await;
+    let op = c.connect(DOMAIN, None).unwrap();
+    wait_op(&c, &op).await;
+
+    *env.vpn.is_stop_denied.lock().unwrap() = true;
+    let op = c.disconnect(DOMAIN).unwrap();
+    let op = wait_op(&c, &op).await;
+    assert_eq!(op.state(), OperationState::Failed);
+    assert!(get_domain(&c).last_error.is_some());
+    assert!(env.is_active());
+
+    let op = c.logout(DOMAIN).unwrap();
+    assert_eq!(wait_op(&c, &op).await.state(), OperationState::Failed);
+    let state = get_domain(&c);
+    assert_eq!(state.authentication.unwrap().state(), AuthState::LoggedOut);
+    assert!(state.last_error.is_some());
+
+    *env.vpn.is_stop_denied.lock().unwrap() = false;
+    let op = c.disconnect(DOMAIN).unwrap();
+    assert_eq!(wait_op(&c, &op).await.state(), OperationState::Succeeded);
+    assert!(!env.is_active());
+}
+
+#[tokio::test]
+async fn test_vpn_cancel_start() {
+    let env = Env::new(true).await;
+    let c = env.authenticated_client().await;
+
+    *env.vpn.is_start_pending.lock().unwrap() = true;
+    let op = c.connect(DOMAIN, None).unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    c.cancel_operation(&op.id).unwrap();
+    wait_conn(&c, ConnState::Disconnected).await;
+
+    c.connect(DOMAIN, None).unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let op = c.disconnect(DOMAIN).unwrap();
+    assert_eq!(wait_op(&c, &op).await.state(), OperationState::Succeeded);
+    assert!(env.vpn.starts.lock().unwrap().is_empty());
+    assert!(!env.is_active());
+
+    *env.vpn.is_start_pending.lock().unwrap() = false;
+    let op = c.connect(DOMAIN, None).unwrap();
+    assert_eq!(wait_op(&c, &op).await.state(), OperationState::Succeeded);
+}
+
+#[tokio::test]
+async fn test_vpn_unresponsive() {
+    let env = Env::new(true).await;
+    let c = env.authenticated_client().await;
+    let op = c.connect(DOMAIN, None).unwrap();
+    wait_op(&c, &op).await;
+    let conn = get_domain(&c).connection.unwrap();
+    assert_eq!(conn.addresses.len(), 1);
+
+    *env.vpn.is_unresponsive.lock().unwrap() = true;
+    for _ in 0..3 {
+        env.vpn.status.send_modify(|itm| itm.revision += 1);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(get_domain(&c).connection.unwrap(), conn);
+}
+
+#[tokio::test]
+async fn test_handle_message_locked_state() {
+    let env = Env::new(true).await;
+    let c = env.authenticated_client().await;
+    let op = c.connect(DOMAIN, None).unwrap();
+    wait_op(&c, &op).await;
+
+    let provider = env.provider_client();
+    let lock = std::fs::File::open(env.dir.path().join("octelium.db.lock")).unwrap();
+    lock.lock().unwrap();
+
+    let at = std::time::Instant::now();
+    let ret = handle_message(&provider, &[VPN_MESSAGE_GET_STATUS]).unwrap();
+    assert!(at.elapsed() < Duration::from_secs(1));
+
+    let ret = GetStatusResponse::decode(ret.as_slice()).unwrap();
+    assert_eq!(ret.domains[0].domain, DOMAIN);
+    assert_eq!(
+        ret.domains[0].connection.as_ref().unwrap().state(),
+        ConnState::Connected
+    );
 }
 
 #[tokio::test]
@@ -477,7 +665,15 @@ async fn test_vpn_logout_auto_connect() {
 async fn test_vpn_monitor() {
     let env = Env::new(true).await;
     let c = env.authenticated_client().await;
-    let op = c.connect(DOMAIN, None).unwrap();
+    let op = c
+        .connect(
+            DOMAIN,
+            Some(ConnectionOptions {
+                mtu: 1400,
+                ..Default::default()
+            }),
+        )
+        .unwrap();
     wait_op(&c, &op).await;
 
     let c = env.client();
@@ -489,6 +685,14 @@ async fn test_vpn_monitor() {
 
     wait_conn(&c, ConnState::Connected).await;
     assert_eq!(env.vpn.starts.lock().unwrap().len(), 1);
+    assert_eq!(
+        get_domain(&c)
+            .connection
+            .and_then(|itm| itm.options)
+            .unwrap()
+            .mtu,
+        1400
+    );
 
     let op = c.disconnect(DOMAIN).unwrap();
     assert_eq!(wait_op(&c, &op).await.state(), OperationState::Succeeded);

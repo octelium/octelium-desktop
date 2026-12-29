@@ -14,7 +14,7 @@ jobs:
       contents: read
     outputs:
       cli-tag: ${{ steps.resolve.outputs.tag }}
-      liboctelium-tag: ${{ steps.resolve.outputs.liboctelium-tag }}
+      liboctelium-commit: ${{ steps.resolve.outputs.liboctelium-commit }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -38,8 +38,9 @@ jobs:
           set -euo pipefail
           requested="$(gh release view --repo octelium/octelium --json tagName --jq .tagName)"
           echo "tag=$requested" >> "$GITHUB_OUTPUT"
-          requested="$(gh release view --repo octelium/liboctelium --json tagName --jq .tagName)"
-          echo "liboctelium-tag=$requested" >> "$GITHUB_OUTPUT"
+          requested="$(gh release list --repo octelium/liboctelium --json tagName,isLatest --jq '.[] | select(.isLatest) | .tagName')"
+          commit="$(gh api "repos/octelium/liboctelium/commits/${requested:-main}" --jq .sha)"
+          echo "liboctelium-commit=$commit" >> "$GITHUB_OUTPUT"
 
   build:
     needs: validate
@@ -117,7 +118,7 @@ jobs:
         if: env.ENGINE == 'liboctelium'
         with:
           repository: octelium/liboctelium
-          ref: ${{ needs.validate.outputs.liboctelium-tag }}
+          ref: ${{ needs.validate.outputs.liboctelium-commit }}
           path: liboctelium-source
           persist-credentials: false
       - uses: actions/setup-node@v6
@@ -232,7 +233,7 @@ jobs:
             "$target/bundle/archlinux/octelium-desktop-${version}-1-${{ matrix.package_arch }}.pkg.tar.zst"
       - name: Collect artifacts
         env:
-          LIBOCTELIUM_TAG: ${{ needs.validate.outputs.liboctelium-tag }}
+          LIBOCTELIUM_COMMIT: ${{ needs.validate.outputs.liboctelium-commit }}
         shell: bash
         run: |
           set -euo pipefail
@@ -245,7 +246,7 @@ jobs:
             cp "$file" "$output/octelium-desktop-${{ matrix.os }}-${{ matrix.arch }}-$(basename "$file")"
           done < <(find "$target/bundle" -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' -o -name '*.pkg.tar.zst' -o -name '*.msi' -o -name '*.pkg' -o -name '*-setup.exe' \) -print0)
           if [[ "$ENGINE" == "liboctelium" ]]; then
-            printf '%s\n' "$LIBOCTELIUM_TAG" > "$output/LIBOCTELIUM_VERSION-${{ matrix.os }}-${{ matrix.arch }}"
+            printf '%s\n' "$LIBOCTELIUM_COMMIT" > "$output/LIBOCTELIUM_COMMIT-${{ matrix.os }}-${{ matrix.arch }}"
           else
             cp "octelium-cli/octelium-${{ matrix.os }}-${{ matrix.arch }}.${{ matrix.archive }}" "$output/"
             cp octelium-cli/VERSION "$output/OCTELIUM_CLI_VERSION-${{ matrix.os }}-${{ matrix.arch }}"

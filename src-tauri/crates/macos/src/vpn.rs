@@ -136,20 +136,12 @@ impl Inner {
         let is_active = |itm: &Retained<NETunnelProviderManager>| {
             get_vpn_state(unsafe { itm.connection().status() }) != VpnState::Disconnected
         };
-        let ret = managers
+
+        managers
             .iter()
             .find(|itm| is_active(itm))
             .or(managers.first())
-            .cloned()?;
-
-        for itm in managers {
-            if itm != ret {
-                log::debug!("Removing a duplicate VPN configuration");
-                unsafe { itm.removeFromPreferencesWithCompletionHandler(None) };
-            }
-        }
-
-        Some(ret)
+            .cloned()
     }
 
     fn configure(
@@ -158,6 +150,10 @@ impl Inner {
         on_demand: bool,
         reply: oneshot::Sender<Result<()>>,
     ) {
+        if reply.is_closed() {
+            return;
+        }
+
         let manager = self
             .get_manager()
             .unwrap_or_else(|| unsafe { NETunnelProviderManager::new() });
@@ -185,6 +181,7 @@ impl Inner {
             manager.setOnDemandEnabled(on_demand);
         }
 
+        self.set_manager(Some(manager.clone()));
         self.save(manager, reply);
     }
 
@@ -328,7 +325,9 @@ impl Vpn for VpnManager {
         let domain = domain.to_string();
         let opts = opts.clone();
         on_main(&self.inner, move |inner, tx| {
-            let _ = tx.send(inner.start(&domain, &opts));
+            if !tx.is_closed() {
+                let _ = tx.send(inner.start(&domain, &opts));
+            }
         })
         .await
     }

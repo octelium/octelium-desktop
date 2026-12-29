@@ -53,7 +53,7 @@ pub async fn run_tunnel(
 
 pub fn handle_message(client: &Client, data: &[u8]) -> Option<Vec<u8>> {
     match data {
-        [VPN_MESSAGE_GET_STATUS] => Some(client.get_status().encode_to_vec()),
+        [VPN_MESSAGE_GET_STATUS] => Some(client.subscribe().borrow().encode_to_vec()),
         _ => None,
     }
 }

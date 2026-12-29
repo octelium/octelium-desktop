@@ -1,5 +1,5 @@
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use async_trait::async_trait;
 use tokio::runtime::Handle;
@@ -27,6 +27,8 @@ use crate::tunnel::{
 
 const STATE_TIMEOUT: Duration = Duration::from_secs(20);
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(300);
+const ACCESS_TOKEN_RENEW_INTERVAL: Duration = Duration::from_secs(60);
+const HOST_APPLY_TIMEOUT: Duration = Duration::from_secs(25);
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ConnectEvent {
@@ -59,6 +61,10 @@ pub trait Connector: Send + Sync {
     }
 
     async fn set_auto_connect(&self, _domain: &str, _arg: bool) -> Result<()> {
+        Ok(())
+    }
+
+    async fn disconnect(&self, _domain: &str) -> Result<()> {
         Ok(())
     }
 }
@@ -113,6 +119,29 @@ impl From<Error> for Attempt {
     }
 }
 
+#[derive(Default)]
+struct AccessToken {
+    value: String,
+    is_rejected: bool,
+    rejected_at: Option<Instant>,
+}
+
+impl AccessToken {
+    fn reject(&mut self) -> bool {
+        if self
+            .rejected_at
+            .is_some_and(|itm| itm.elapsed() < ACCESS_TOKEN_RENEW_INTERVAL)
+        {
+            return false;
+        }
+
+        self.is_rejected = true;
+        self.rejected_at = Some(Instant::now());
+
+        true
+    }
+}
+
 struct Runner<'a> {
     conn: &'a Connect,
     opts: ConnectOptions,
@@ -138,10 +167,11 @@ impl Runner<'_> {
 
         let mut is_connected = false;
         let mut attempt = 0;
+        let mut token = AccessToken::default();
 
         loop {
             let ret = self
-                .try_connect(tunnel.as_ref(), handler, is_connected)
+                .try_connect(tunnel.as_ref(), handler, is_connected, &mut token)
                 .await
                 .unwrap_or_else(Attempt::from);
 
@@ -152,6 +182,17 @@ impl Runner<'_> {
             if ret.is_connected {
                 is_connected = true;
                 attempt = 0;
+            }
+
+            if is_unauthenticated(ret.err.as_ref()) && token.reject() {
+                log::debug!(
+                    "Renewing the access token of {} since it was rejected by the Cluster",
+                    self.conn.domain
+                );
+                if is_connected {
+                    self.conn.notify(ConnectEvent::Reconnecting(None, None));
+                }
+                continue;
             }
 
             if let Some(err) = &ret.err {
@@ -177,12 +218,17 @@ impl Runner<'_> {
         tunnel: &dyn Tunnel,
         handler: &Handler,
         was_connected: bool,
+        token: &mut AccessToken,
     ) -> Result<Attempt> {
-        let token = self
+        token.value = self
             .conn
             .client
-            .get_connect_access_token(&self.conn.domain)
+            .get_connect_access_token(
+                &self.conn.domain,
+                token.is_rejected.then_some(token.value.as_str()),
+            )
             .await?;
+        token.is_rejected = false;
 
         log::debug!("Connecting to the Cluster API of {}", self.conn.domain);
 
@@ -192,7 +238,7 @@ impl Runner<'_> {
         handler.reset();
 
         let (mut stream, mut state, init_at) =
-            tokio::time::timeout(STATE_TIMEOUT, self.open_stream(&token, rx))
+            tokio::time::timeout(STATE_TIMEOUT, self.open_stream(&token.value, rx))
                 .await
                 .map_err(|_| {
                     Error::ConnectionClosed(
@@ -237,6 +283,12 @@ impl Runner<'_> {
                         TunnelState::Connected => {
                             if !is_connected {
                                 log::info!("Connected to {}", self.conn.domain);
+                            }
+                            if let Some(err) = err {
+                                log::warn!(
+                                    "The Connection to {} is degraded: {err}",
+                                    self.conn.domain
+                                );
                             }
                             is_connected = true;
                             self.conn.notify(ConnectEvent::Connected(get_connection(&state)));
@@ -305,13 +357,16 @@ impl Runner<'_> {
                         });
                     }
 
-                    if !reduce_connection_state(&mut state, msg) {
+                    let mut next = state.clone();
+                    if !reduce_connection_state(&mut next, msg) {
                         continue;
                     }
 
-                    if let Err(err) = tunnel.set_config(&self.get_tunnel_config(&state)) {
+                    if let Err(err) = tunnel.set_config(&self.get_tunnel_config(&next)) {
                         log::error!("Could not handle the Connection state: {err}");
+                        continue;
                     }
+                    state = next;
 
                     if handler.is_connected() && is_connected {
                         self.conn.notify(ConnectEvent::Connected(get_connection(&state)));
@@ -440,7 +495,7 @@ impl TunnelHandler for Handler {
         match request {
             TunnelRequest::GetAccessToken => {
                 self.runtime.spawn(async move {
-                    let resp = match client.get_connect_access_token(&domain).await {
+                    let resp = match client.get_connect_access_token(&domain, None).await {
                         Ok(token) => TunnelResponse::GetAccessToken(token),
                         Err(err) => TunnelResponse::Error(get_access_token_error(&err)),
                     };
@@ -504,13 +559,23 @@ impl HostApplier {
     }
 
     async fn apply(&self, domain: &str, generation: u64, spec: &TunnelSpec) -> Result<()> {
-        let _guard = self.lock.lock().await;
+        tokio::time::timeout(HOST_APPLY_TIMEOUT, async {
+            let _guard = self.lock.lock().await;
 
+            self.check_generation(generation)?;
+            self.host.apply(domain, spec).await?;
+            self.check_generation(generation)
+        })
+        .await
+        .map_err(|_| Error::internal("Timed out applying the tunnel configuration"))?
+    }
+
+    fn check_generation(&self, generation: u64) -> Result<()> {
         if generation < *self.latest.lock().unwrap() {
             return Err(Error::internal("The tunnel configuration is stale"));
         }
 
-        self.host.apply(domain, spec).await
+        Ok(())
     }
 }
 
@@ -559,6 +624,10 @@ fn should_skip_response(msg: &ConnectResponse, init_at: Option<SystemTime>) -> b
     }
 }
 
+fn is_unauthenticated(err: Option<&Error>) -> bool {
+    err.and_then(Error::code) == Some(Code::Unauthenticated)
+}
+
 fn needs_reconnect(err: &Error) -> bool {
     !matches!(
         err.code(),
@@ -569,6 +638,7 @@ fn needs_reconnect(err: &Error) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tunnel::NetworkConfig;
 
     #[test]
     fn test_needs_reconnect() {
@@ -586,6 +656,64 @@ mod tests {
         ] {
             assert_eq!(needs_reconnect(&err), expected, "{err:?}");
         }
+    }
+
+    #[test]
+    fn test_access_token() {
+        for (err, expected) in [
+            (Error::status(Code::Unauthenticated, ""), true),
+            (
+                get_closed_error(Some(Error::status(Code::Unauthenticated, ""))),
+                true,
+            ),
+            (Error::AuthenticationRequired, false),
+            (Error::status(Code::PermissionDenied, ""), false),
+        ] {
+            assert_eq!(is_unauthenticated(Some(&err)), expected, "{err:?}");
+        }
+        assert!(!is_unauthenticated(None));
+
+        let mut token = AccessToken::default();
+        assert!(token.reject());
+        assert!(token.is_rejected);
+
+        token.is_rejected = false;
+        assert!(!token.reject());
+        assert!(!token.is_rejected);
+
+        token.rejected_at = Instant::now().checked_sub(ACCESS_TOKEN_RENEW_INTERVAL);
+        assert!(token.reject());
+    }
+
+    struct PendingHost;
+
+    #[async_trait]
+    impl TunnelHost for PendingHost {
+        async fn apply(&self, _: &str, _: &TunnelSpec) -> Result<()> {
+            std::future::pending().await
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn test_host_apply_timeout() {
+        let host = Arc::new(PendingHost);
+        let applier = HostApplier {
+            host: host.clone(),
+            latest: Mutex::new(1),
+            lock: tokio::sync::Mutex::new(()),
+        };
+
+        let spec = TunnelSpec::try_from(&NetworkConfig {
+            generation: 1,
+            addresses: vec!["100.64.0.2/32".to_string()],
+            mtu: 1280,
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(applier.apply("example.com", 1, &spec).await.is_err());
+        assert!(applier.lock.try_lock().is_ok());
+        drop(applier);
+        assert_eq!(Arc::strong_count(&host), 1);
     }
 
     #[test]

@@ -6,6 +6,7 @@ use ring::digest;
 use crate::api::configv1::state::Domain;
 
 const MAX_DEVICE_HOSTNAME_LEN: usize = 32;
+const MAX_SHORT_EXPIRATION_GAP: Duration = Duration::from_secs(600);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceInfo {
@@ -14,7 +15,11 @@ pub struct DeviceInfo {
 }
 
 pub fn get_device_id(installation_id: &str) -> String {
-    digest::digest(&digest::SHA256, installation_id.as_bytes())
+    get_digest(installation_id.as_bytes())
+}
+
+pub fn get_digest(arg: &[u8]) -> String {
+    digest::digest(&digest::SHA256, arg)
         .as_ref()
         .iter()
         .map(|itm| format!("{itm:02x}"))
@@ -79,11 +84,12 @@ pub fn needs_new_access_token(arg: Option<&Domain>) -> bool {
 }
 
 fn get_expiration_gap(expires_in: i64) -> Duration {
+    let ret = Duration::from_secs(expires_in as u64) / 2;
     if expires_in < 3600 {
-        return Duration::from_secs(600);
+        return ret.min(MAX_SHORT_EXPIRATION_GAP);
     }
 
-    Duration::from_secs(expires_in as u64 / 2)
+    ret
 }
 
 #[cfg(test)]
@@ -145,6 +151,19 @@ mod tests {
 
         assert!(!needs_new_access_token(Some(&get_domain(500, 1800, 7200))));
         assert!(needs_new_access_token(Some(&get_domain(1300, 1800, 7200))));
-        assert!(needs_new_access_token(Some(&get_domain(0, 300, 7200))));
+
+        for expires_in in [60, 300, 600, 601] {
+            let age = expires_in / 2;
+            assert!(!needs_new_access_token(Some(&get_domain(
+                age - 10,
+                expires_in as i64,
+                7200
+            ))));
+            assert!(needs_new_access_token(Some(&get_domain(
+                age + 10,
+                expires_in as i64,
+                7200
+            ))));
+        }
     }
 }

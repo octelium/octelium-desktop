@@ -13,6 +13,7 @@ pub struct Operation {
     pub typ: Type,
     pub action: Option<daemonv1::Action>,
     pub job: Option<Job>,
+    is_committed: bool,
     state: State,
     created_at: SystemTime,
     updated_at: SystemTime,
@@ -30,6 +31,7 @@ impl Operation {
             typ,
             action: None,
             job,
+            is_committed: false,
             state: State::Running,
             created_at: now,
             updated_at: now,
@@ -50,7 +52,12 @@ impl Operation {
     }
 
     pub fn is_cancellable(&self) -> bool {
-        self.job.is_some() && !self.is_done()
+        self.job.is_some() && !self.is_committed && !self.is_done()
+    }
+
+    pub fn set_committed(&mut self) {
+        self.is_committed = true;
+        self.updated_at = SystemTime::now();
     }
 
     pub fn is_expired(&self) -> bool {
@@ -125,6 +132,10 @@ mod tests {
             assert_eq!(ret.state(), State::Running);
             assert!(ret.cancellable);
             assert!(ret.completed_at.is_none());
+
+            op.set_committed();
+            assert!(!op.to_pb().cancellable);
+            assert!(op.job.is_some());
 
             op.set_state(State::Succeeded);
             op.set_canceled("canceled");

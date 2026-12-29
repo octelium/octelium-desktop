@@ -64,12 +64,14 @@ struct Inner {
     network: NetworkWatcher,
     status: watch::Sender<GetStatusResponse>,
     closed: CancellationToken,
+    commit_lock: Mutex<()>,
     state: Mutex<State>,
 }
 
 #[derive(Default)]
 struct State {
     revision: u64,
+    deletions: u64,
     domains: BTreeMap<String, Domain>,
     ops: HashMap<String, Operation>,
 }
@@ -110,7 +112,7 @@ impl State {
 
         if let Some(cur) = d.op_id.as_ref().and_then(|itm| self.ops.get_mut(itm)) {
             if !cur.is_done() {
-                if !can_supersede || !cur.is_cancellable() {
+                if !can_supersede || cur.job.is_none() {
                     return Err(Error::failed_precondition(format!(
                         "There is already an active Operation for the domain {domain}"
                     )));
@@ -184,6 +186,7 @@ impl Client {
                 network: NetworkWatcher::new(),
                 status: watch::Sender::new(GetStatusResponse::default()),
                 closed: CancellationToken::new(),
+                commit_lock: Mutex::new(()),
                 state: Mutex::new(state),
             }),
         };
@@ -249,9 +252,15 @@ impl Client {
                 self.add_domain(&domain)?;
 
                 let c = self.clone();
-                self.start_authenticate(&domain, None, move |domain| async move {
-                    c.authenticate_with_token(&domain, itm.authentication_token, req.scopes, None)
-                        .await
+                self.start_authenticate(&domain, None, move |domain, id| async move {
+                    c.authenticate_with_token(
+                        &domain,
+                        &id,
+                        itm.authentication_token,
+                        req.scopes,
+                        None,
+                    )
+                    .await
                 })
             }
             AuthenticateType::Assertion(itm) => {
@@ -262,7 +271,7 @@ impl Client {
                 self.add_domain(&domain)?;
 
                 let c = self.clone();
-                self.start_authenticate(&domain, None, move |domain| async move {
+                self.start_authenticate(&domain, None, move |domain, id| async move {
                     let refresh_token = c.get_refresh_token(&domain)?;
                     let token = c
                         .cluster()
@@ -276,7 +285,7 @@ impl Client {
                             refresh_token.as_deref(),
                         )
                         .await?;
-                    c.inner.db.set_session_token(&domain, token)
+                    c.commit_session(&domain, &id, token)
                 })
             }
         }
@@ -291,11 +300,12 @@ impl Client {
 
         let c = self.clone();
         let itm = auth.clone();
-        self.start_authenticate(domain, Some(auth), move |domain| async move {
+        self.start_authenticate(domain, Some(auth), move |domain, id| async move {
             let resp = itm.wait().await?;
             c.set_authenticating(&domain, &itm);
             c.authenticate_with_token(
                 &domain,
+                &id,
                 resp.authentication_token,
                 scopes,
                 Some(itm.code_verifier().to_vec()),
@@ -308,7 +318,7 @@ impl Client {
         &self,
         domain: &str,
         auth: Option<Arc<WebAuthenticator>>,
-        f: impl FnOnce(String) -> F + Send + 'static,
+        f: impl FnOnce(String, String) -> F + Send + 'static,
     ) -> Result<daemonv1::Operation>
     where
         F: Future<Output = Result<()>> + Send,
@@ -347,7 +357,7 @@ impl Client {
         let domain = domain.to_string();
         let itm = job.clone();
         job.start(async move {
-            let ret = itm.run(f(domain.clone())).await;
+            let ret = itm.run(f(domain.clone(), id.clone())).await;
             c.finish_authenticate(&domain, &id, ret);
         });
 
@@ -412,17 +422,15 @@ impl Client {
             if let Some(d) = st.domains.get_mut(domain) {
                 let is_current = d.op_id.as_deref() == Some(id);
 
-                if is_current || d.auth_state == AuthState::Authenticating {
-                    d.set_authentication(itm.as_ref());
-                }
-
-                if ret.is_ok() && d.auth_state != AuthState::Authenticated {
-                    ret = Err(Error::internal(
-                        "The Cluster did not provide usable credentials",
-                    ));
-                }
-
                 if is_current {
+                    d.set_authentication(itm.as_ref());
+
+                    if ret.is_ok() && d.auth_state != AuthState::Authenticated {
+                        ret = Err(Error::internal(
+                            "The Cluster did not provide usable credentials",
+                        ));
+                    }
+
                     d.web_auth = None;
                     d.last_err = ret
                         .as_ref()
@@ -431,7 +439,7 @@ impl Client {
                         .filter(|err| err.code() != ErrorCode::OperationCanceled);
                 }
 
-                needs_connect = ret.is_ok() && d.needs_auto_connect();
+                needs_connect = is_current && ret.is_ok() && d.needs_auto_connect();
             }
 
             st.finish_operation(
@@ -459,6 +467,7 @@ impl Client {
     async fn authenticate_with_token(
         &self,
         domain: &str,
+        id: &str,
         authentication_token: String,
         scopes: Vec<String>,
         code_verifier: Option<Vec<u8>>,
@@ -478,13 +487,29 @@ impl Client {
             )
             .await?;
 
-        self.inner.db.set_session_token(domain, token.clone())?;
+        self.commit_session(domain, id, token.clone())?;
 
         if let Err(err) = self.do_post_auth(domain, &token).await {
             log::debug!("Could not finish the post-authentication steps of {domain}: {err}");
         }
 
         Ok(())
+    }
+
+    fn commit_session(&self, domain: &str, id: &str, token: authv1::SessionToken) -> Result<()> {
+        let _guard = self.inner.commit_lock.lock().unwrap();
+
+        self.try_update(|st| {
+            let op = st.get_op(id)?;
+            if op.is_done() {
+                return Err(Error::Canceled);
+            }
+            op.set_committed();
+
+            Ok(())
+        })?;
+
+        self.inner.db.set_session_token(domain, token)
     }
 
     async fn do_post_auth(&self, domain: &str, token: &authv1::SessionToken) -> Result<()> {
@@ -776,6 +801,8 @@ impl Client {
             |d| d.is_deleting = true,
             move |domain, job| async move {
                 c.do_logout(&domain, job).await?;
+
+                let _guard = c.inner.commit_lock.lock().unwrap();
                 c.inner.db.delete(&domain)
             },
         )
@@ -832,6 +859,7 @@ impl Client {
         self.update(|st| {
             if typ == OperationType::Delete && err.is_none() {
                 st.domains.remove(domain);
+                st.deletions += 1;
             } else if let Some(d) = st.domains.get_mut(domain) {
                 match typ {
                     OperationType::Delete => {
@@ -856,18 +884,20 @@ impl Client {
     async fn do_disconnect(&self, domain: &str, job: Option<Job>) -> Result<()> {
         let connector = &self.inner.connector;
 
-        let Some(job) = job else {
-            return connector.set_auto_connect(domain, false).await;
-        };
+        let mut is_closed = true;
+        if let Some(job) = &job {
+            job.cancel(None);
+            is_closed = job.join(DISCONNECT_TIMEOUT).await;
+        }
 
-        job.cancel(None);
-        let is_closed = job.join(DISCONNECT_TIMEOUT).await;
-
-        if !connector.is_remote() && matches!(self.inner.db.get_session_token(domain), Ok(Some(_)))
-        {
+        if connector.is_remote() {
+            connector.disconnect(domain).await?;
+        } else if job.is_some() && matches!(self.inner.db.get_session_token(domain), Ok(Some(_))) {
             let ret = tokio::time::timeout(CLUSTER_CALL_TIMEOUT, async {
-                let token = self.get_access_token(domain, false).await?;
-                self.cluster().disconnect(domain, &token).await
+                let itm = self.get_session(domain, false, None).await?;
+                self.cluster()
+                    .disconnect(domain, &get_access_token(itm)?)
+                    .await
             })
             .await;
 
@@ -895,7 +925,15 @@ impl Client {
         let lock = self.get_cred_lock(domain)?;
         let _guard = lock.lock().await;
 
-        if let Some(token) = self.inner.db.get_session_token(domain)? {
+        let _renewal_lock =
+            tokio::time::timeout(CLUSTER_CALL_TIMEOUT, self.inner.db.lock_renewal(domain)).await;
+
+        let token = {
+            let _guard = self.inner.commit_lock.lock().unwrap();
+            self.inner.db.get_session_token(domain)?
+        };
+
+        if let Some(token) = token {
             if let Err(err) = self.cluster().logout(domain, &token.refresh_token).await {
                 log::debug!("Could not log out at the Cluster of {domain}: {err}");
             }
@@ -916,6 +954,19 @@ impl Client {
         st.get_op(id).map(|itm| itm.to_pb())
     }
 
+    pub async fn wait_operation(&self, id: &str) {
+        let mut rx = self.subscribe();
+
+        while self
+            .get_operation(id)
+            .is_ok_and(|itm| itm.completed_at.is_none())
+        {
+            if rx.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+
     pub fn cancel_operation(&self, id: &str) -> Result<daemonv1::Operation> {
         if id.is_empty() {
             return Err(Error::invalid_argument("The Operation ID is not set"));
@@ -927,9 +978,10 @@ impl Client {
                 return Ok(op.to_pb());
             }
 
+            let is_cancellable = op.is_cancellable();
             let job = op
                 .job
-                .take()
+                .take_if(|_| is_cancellable)
                 .ok_or_else(|| Error::failed_precondition("The Operation cannot be canceled"))?;
             job.cancel(None);
             op.set_canceled("The Operation was canceled");
@@ -957,7 +1009,11 @@ impl Client {
             domain: domain.clone(),
             ..settings
         };
-        self.inner.db.set_domain_settings(&domain, ret.clone())?;
+        {
+            let _guard = self.inner.commit_lock.lock().unwrap();
+            self.lock().get_domain(&domain)?;
+            self.inner.db.set_domain_settings(&domain, ret.clone())?;
+        }
 
         let needs_connect = self.try_update(|st| {
             let d = st.get_domain(&domain)?;
@@ -999,13 +1055,10 @@ impl Client {
             return Err(get_unauthenticated_error(&domain));
         }
 
-        let ret = self.get_access_token_with_timeout(&domain, renew).await;
-        let itm = self.get_stored_domain(&domain);
-
-        let access_token = match ret {
-            Ok(ret) if !ret.is_empty() => ret,
-            ret => {
-                let err = ret.err().unwrap_or(Error::AuthenticationRequired);
+        let itm = match self.get_session(&domain, renew, None).await {
+            Ok(ret) => ret,
+            Err(err) => {
+                let itm = self.get_stored_domain(&domain);
 
                 self.update(|st| {
                     if let Some(d) = st.domains.get_mut(&domain) {
@@ -1030,7 +1083,7 @@ impl Client {
                 return false;
             };
 
-            let mut ret = d.can_reconcile() && d.set_authentication(itm.as_ref());
+            let mut ret = d.can_reconcile() && d.set_authentication(Some(&itm));
             if d.conn_state == ConnState::Disconnected && d.last_err.is_some() {
                 let is_credential_err = d.last_err.as_ref().is_some_and(|itm| {
                     matches!(
@@ -1050,17 +1103,33 @@ impl Client {
         });
 
         Ok(GetApiCredentialResponse {
-            access_token,
-            expires_at: get_access_token_expires_at(itm.as_ref()).map(Into::into),
+            expires_at: get_access_token_expires_at(Some(&itm)).map(Into::into),
+            access_token: get_access_token(itm)?,
         })
     }
 
-    pub(crate) async fn get_connect_access_token(&self, domain: &str) -> Result<String> {
-        self.get_access_token_with_timeout(domain, false).await
+    pub(crate) async fn get_connect_access_token(
+        &self,
+        domain: &str,
+        rejected: Option<&str>,
+    ) -> Result<String> {
+        get_access_token(self.get_session(domain, false, rejected).await?)
     }
 
-    async fn get_access_token_with_timeout(&self, domain: &str, renew: bool) -> Result<String> {
-        tokio::time::timeout(ACCESS_TOKEN_TIMEOUT, self.get_access_token(domain, renew))
+    async fn get_session(
+        &self,
+        domain: &str,
+        renew: bool,
+        rejected: Option<&str>,
+    ) -> Result<configv1::state::Domain> {
+        let task = tokio::spawn({
+            let c = self.clone();
+            let domain = domain.to_string();
+            let rejected = rejected.map(str::to_string);
+            async move { c.do_get_session(&domain, renew, rejected.as_deref()).await }
+        });
+
+        let ret = tokio::time::timeout(ACCESS_TOKEN_TIMEOUT, task)
             .await
             .map_err(|_| {
                 Error::status(
@@ -1068,21 +1137,29 @@ impl Client {
                     format!("Timed out getting an access token for {domain}"),
                 )
             })?
+            .map_err(|err| Error::internal(format!("Could not get an access token: {err}")))?;
+
+        if matches!(ret, Err(Error::AuthenticationRequired)) {
+            self.reconcile();
+        }
+
+        ret
     }
 
-    async fn get_access_token(&self, domain: &str, renew: bool) -> Result<String> {
+    async fn do_get_session(
+        &self,
+        domain: &str,
+        renew: bool,
+        rejected: Option<&str>,
+    ) -> Result<configv1::state::Domain> {
         let lock = self.get_cred_lock(domain)?;
         let _guard = lock.lock().await;
 
-        let itm = self.inner.db.get(domain)?;
-        let token = itm
-            .as_ref()
-            .and_then(|itm| itm.session_token.clone())
-            .filter(|_| has_valid_refresh_token(itm.as_ref()))
-            .ok_or(Error::AuthenticationRequired)?;
+        let (itm, cur) = self.get_valid_session(domain)?;
+        let is_rejected = rejected == Some(cur.access_token.as_str());
 
-        if !renew && !needs_new_access_token(itm.as_ref()) {
-            return Ok(token.access_token);
+        if !renew && !is_rejected && !needs_new_access_token(Some(&itm)) {
+            return Ok(itm);
         }
 
         if !self.network().is_available() {
@@ -1092,15 +1169,26 @@ impl Client {
             ));
         }
 
+        let _renewal_lock = self.inner.db.lock_renewal(domain).await?;
+
+        let (itm, token) = self.get_valid_session(domain)?;
+        if token.refresh_token != cur.refresh_token && !needs_new_access_token(Some(&itm)) {
+            log::debug!("The session of {domain} has already been renewed by another client");
+            return Ok(itm);
+        }
+
         let err = match self
             .cluster()
             .authenticate_with_refresh_token(domain, &token.refresh_token)
             .await
         {
             Ok(ret) => {
-                let access_token = ret.access_token.clone();
-                self.inner.db.set_session_token(domain, ret)?;
-                return Ok(access_token);
+                return self
+                    .inner
+                    .db
+                    .renew_session_token(domain, &token.refresh_token, ret)?
+                    .filter(|itm| has_valid_refresh_token(Some(itm)))
+                    .ok_or(Error::AuthenticationRequired);
             }
             Err(err) => err,
         };
@@ -1112,19 +1200,18 @@ impl Client {
             return Err(err);
         }
 
-        let renewed = self.inner.db.get(domain)?;
-        if has_valid_refresh_token(renewed.as_ref()) && !needs_new_access_token(renewed.as_ref()) {
-            let renewed = renewed
-                .and_then(|itm| itm.session_token)
-                .filter(|itm| itm.refresh_token != token.refresh_token);
-            if let Some(renewed) = renewed {
-                log::debug!("The session of {domain} has already been renewed by another client");
-                return Ok(renewed.access_token);
-            }
+        let (itm, cur) = self.get_valid_session(domain)?;
+        if cur.refresh_token != token.refresh_token {
+            log::debug!("The session of {domain} has been replaced by another client");
+            return Ok(itm);
         }
 
         if err.code() == Some(Code::AlreadyExists) {
-            return Ok(token.access_token);
+            if is_rejected {
+                return Err(err);
+            }
+
+            return Ok(itm);
         }
 
         self.inner
@@ -1132,6 +1219,24 @@ impl Client {
             .delete_stale_session_token(domain, &token.refresh_token)?;
 
         Err(Error::AuthenticationRequired)
+    }
+
+    fn get_valid_session(
+        &self,
+        domain: &str,
+    ) -> Result<(configv1::state::Domain, authv1::SessionToken)> {
+        let itm = self
+            .inner
+            .db
+            .get(domain)?
+            .filter(|itm| has_valid_refresh_token(Some(itm)))
+            .ok_or(Error::AuthenticationRequired)?;
+        let token = itm
+            .session_token
+            .clone()
+            .ok_or(Error::AuthenticationRequired)?;
+
+        Ok((itm, token))
     }
 
     fn start_refresh_loop(&self, domain: &str) {
@@ -1287,6 +1392,8 @@ impl Client {
     }
 
     fn reconcile(&self) {
+        let deletions = self.lock().deletions;
+
         let stored = match self.inner.db.list() {
             Ok(ret) => ret,
             Err(err) => {
@@ -1296,6 +1403,10 @@ impl Client {
         };
 
         self.update_if(|st| {
+            if st.deletions != deletions {
+                return false;
+            }
+
             let mut ret = false;
 
             for (domain, itm) in &stored {
@@ -1320,10 +1431,11 @@ impl Client {
                 }
             }
 
-            for d in st.domains.values_mut() {
-                if !stored.contains_key(&d.domain) && d.can_reconcile() {
+            for d in st.domains.values_mut().filter(|itm| itm.can_reconcile()) {
+                if !stored.contains_key(&d.domain) {
                     ret |= d.set_authentication(None);
                 }
+                d.cancel_unauthenticated();
             }
 
             ret
@@ -1367,6 +1479,13 @@ impl Client {
             .map(|itm| itm.cred_lock.clone())
             .ok_or_else(|| get_unknown_domain_error(domain))
     }
+}
+
+fn get_access_token(arg: configv1::state::Domain) -> Result<String> {
+    arg.session_token
+        .map(|itm| itm.access_token)
+        .filter(|itm| !itm.is_empty())
+        .ok_or(Error::AuthenticationRequired)
 }
 
 fn get_unknown_domain_error(domain: &str) -> Error {

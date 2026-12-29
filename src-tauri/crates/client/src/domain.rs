@@ -9,6 +9,7 @@ use crate::api::daemonv1::{
     self, AuthenticationStatus, ConnectionOptions, ConnectionStatus, DomainSettings,
 };
 use crate::auth::WebAuthenticator;
+use crate::error::Error;
 use crate::job::Job;
 use crate::session::{get_refresh_token_expires_at, has_valid_refresh_token};
 
@@ -105,6 +106,16 @@ impl Domain {
             && self.conn_state == ConnState::Disconnected
     }
 
+    pub fn cancel_unauthenticated(&self) {
+        if self.auth_state != AuthState::LoggedOut {
+            return;
+        }
+
+        if let Some(job) = &self.conn_job {
+            job.cancel(Some(Error::AuthenticationRequired));
+        }
+    }
+
     pub fn reset_connection(&mut self) {
         self.conn_state = ConnState::Disconnected;
         self.connected_at = None;
@@ -114,11 +125,12 @@ impl Domain {
     }
 
     pub fn to_pb(&self, last_operation: Option<daemonv1::Operation>) -> daemonv1::DomainState {
+        let connection = self.connection.clone().unwrap_or_default();
         let connection = ConnectionStatus {
             state: self.conn_state as i32,
             connected_at: self.connected_at,
-            options: self.conn_opts.clone(),
-            ..self.connection.clone().unwrap_or_default()
+            options: connection.options.or_else(|| self.conn_opts.clone()),
+            ..connection
         };
 
         daemonv1::DomainState {

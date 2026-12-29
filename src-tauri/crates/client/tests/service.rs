@@ -1,6 +1,6 @@
 mod common;
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use common::*;
@@ -23,17 +23,13 @@ const SERVICE: &str = "/octelium.api.client.daemon.v1.MainService";
 
 struct Provider {
     client: Client,
-    failures: AtomicUsize,
+    is_failing: AtomicBool,
 }
 
 #[tonic::async_trait]
 impl ClientProvider for Provider {
     async fn get_client(&self, _: &Extensions) -> Result<(Client, Principal), Status> {
-        let is_failure = self
-            .failures
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |itm| itm.checked_sub(1))
-            .is_ok();
-        if is_failure {
+        if self.is_failing.swap(false, Ordering::SeqCst) {
             return Err(Status::unavailable("The local state is not available"));
         }
 
@@ -66,7 +62,7 @@ async fn test_in_process_channel() {
     let channel = get_in_process_channel(ClientService::new(
         Provider {
             client: client.clone(),
-            failures: AtomicUsize::new(1),
+            is_failing: AtomicBool::new(true),
         },
         "1.2.3",
     ));

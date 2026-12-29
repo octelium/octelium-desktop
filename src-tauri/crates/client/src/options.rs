@@ -8,6 +8,7 @@ use crate::error::{Error, Result};
 use crate::tunnel::{DnsMode, NetworkInfo, TunnelMode};
 
 const MIN_MTU: i32 = 576;
+const MIN_IPV6_MTU: i32 = 1280;
 const MAX_MTU: i32 = 1500;
 const MAX_DOMAIN_LEN: usize = 253;
 const MAX_LABEL_LEN: usize = 63;
@@ -98,6 +99,12 @@ pub fn get_connect_options(arg: &ConnectionOptions) -> Result<ConnectOptions> {
     if arg.mtu != 0 && !(MIN_MTU..=MAX_MTU).contains(&arg.mtu) {
         return Err(Error::invalid_argument(format!(
             "The MTU must be between {MIN_MTU} and {MAX_MTU}"
+        )));
+    }
+
+    if arg.mtu != 0 && arg.mtu < MIN_IPV6_MTU && l3_mode != initialize::L3Mode::V4 {
+        return Err(Error::invalid_argument(format!(
+            "The MTU must be at least {MIN_IPV6_MTU} unless the Connection only uses IPv4"
         )));
     }
 
@@ -333,6 +340,20 @@ mod tests {
                 mtu: 9000,
                 ..Default::default()
             },
+            ConnectionOptions {
+                mtu: 1279,
+                ..Default::default()
+            },
+            ConnectionOptions {
+                l3_mode: L3Mode::Both as i32,
+                mtu: 1279,
+                ..Default::default()
+            },
+            ConnectionOptions {
+                l3_mode: L3Mode::V4 as i32,
+                mtu: 575,
+                ..Default::default()
+            },
             get_service_options(|itm| itm.serve_all = true),
             get_service_options(|itm| itm.serve.push(ServiceReference::default())),
             get_service_options(|itm| itm.publish.push(Default::default())),
@@ -340,6 +361,19 @@ mod tests {
             get_service_options(|itm| itm.enable_embedded_socks5 = true),
         ] {
             assert!(get_connect_options(&arg).is_err(), "{arg:?}");
+        }
+
+        for (l3_mode, mtu) in [
+            (L3Mode::V4, 576),
+            (L3Mode::V6, 1280),
+            (L3Mode::Unspecified, 0),
+        ] {
+            let ret = get_connect_options(&ConnectionOptions {
+                l3_mode: l3_mode as i32,
+                mtu,
+                ..Default::default()
+            });
+            assert_eq!(ret.unwrap().mtu, mtu);
         }
     }
 

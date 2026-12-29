@@ -14,6 +14,7 @@ use crate::api::configv1::state::Domain;
 use crate::api::configv1::State;
 use crate::api::daemonv1::DomainSettings;
 use crate::error::{Error, Result};
+use crate::session::get_digest;
 
 pub const DB_FILE_NAME: &str = "octelium.db";
 pub const ENCRYPTION_KEY_LEN: usize = 32;
@@ -21,6 +22,8 @@ pub const ENCRYPTION_KEY_LEN: usize = 32;
 const ENCRYPTED_STATE_PREFIX: &[u8] = b"octelium-db-v1:";
 const LOCK_TIMEOUT: Duration = Duration::from_secs(10);
 const LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(10);
+const RENEWAL_LOCK_TIMEOUT: Duration = Duration::from_secs(25);
+const RENEWAL_LOCK_RETRY_INTERVAL: Duration = Duration::from_millis(50);
 
 pub struct Db {
     path: PathBuf,
@@ -76,6 +79,31 @@ impl Db {
         })
     }
 
+    pub fn renew_session_token(
+        &self,
+        domain: &str,
+        refresh_token: &str,
+        arg: SessionToken,
+    ) -> Result<Option<Domain>> {
+        self.with_lock(|| {
+            let mut state = self.read()?;
+            let Some(itm) = state.domain_map.get_mut(domain) else {
+                return Ok(None);
+            };
+            if !has_refresh_token(itm, refresh_token) {
+                return Ok(Some(itm.clone()));
+            }
+
+            itm.session_token = Some(arg);
+            itm.session_token_set_at = Some(SystemTime::now().into());
+
+            let ret = itm.clone();
+            self.write(&state)?;
+
+            Ok(Some(ret))
+        })
+    }
+
     pub fn set_domain_settings(&self, domain: &str, arg: DomainSettings) -> Result<()> {
         self.update(|state| {
             let itm = state.domain_map.entry(domain.to_string()).or_default();
@@ -97,12 +125,7 @@ impl Db {
 
     pub fn delete_stale_session_token(&self, domain: &str, refresh_token: &str) -> Result<()> {
         self.update(|state| match state.domain_map.get_mut(domain) {
-            Some(itm)
-                if itm
-                    .session_token
-                    .as_ref()
-                    .is_some_and(|itm| itm.refresh_token == refresh_token) =>
-            {
+            Some(itm) if has_refresh_token(itm, refresh_token) => {
                 itm.session_token = None;
                 itm.session_token_set_at = None;
                 true
@@ -113,6 +136,21 @@ impl Db {
 
     pub fn delete(&self, domain: &str) -> Result<()> {
         self.update(|state| state.domain_map.remove(domain).is_some())
+    }
+
+    pub async fn lock_renewal(&self, domain: &str) -> Result<File> {
+        let path = self.lock_path.with_file_name(format!(
+            "{DB_FILE_NAME}.{}.lock",
+            &get_digest(domain.as_bytes())[..16]
+        ));
+        let ret = open_lock_file(&path)?;
+        let deadline = Instant::now() + RENEWAL_LOCK_TIMEOUT;
+
+        while !try_lock_file(&ret, &path, deadline)? {
+            tokio::time::sleep(RENEWAL_LOCK_RETRY_INTERVAL).await;
+        }
+
+        Ok(ret)
     }
 
     fn update(&self, f: impl FnOnce(&mut State) -> bool) -> Result<()> {
@@ -134,33 +172,14 @@ impl Db {
     }
 
     fn lock_file(&self) -> Result<File> {
-        let mut opts = OpenOptions::new();
-        opts.read(true).write(true).create(true).truncate(false);
-        set_private_mode(&mut opts);
-
-        let ret = opts.open(&self.lock_path).map_err(|err| {
-            Error::internal(format!(
-                "Could not open the file lock at {}: {err}",
-                self.lock_path.display()
-            ))
-        })?;
-
+        let ret = open_lock_file(&self.lock_path)?;
         let deadline = Instant::now() + LOCK_TIMEOUT;
 
-        loop {
-            match ret.try_lock() {
-                Ok(()) => return Ok(ret),
-                Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
-                    std::thread::sleep(LOCK_RETRY_INTERVAL);
-                }
-                Err(err) => {
-                    return Err(Error::internal(format!(
-                        "Could not acquire the file lock at {}: {err}",
-                        self.lock_path.display()
-                    )))
-                }
-            }
+        while !try_lock_file(&ret, &self.lock_path, deadline)? {
+            std::thread::sleep(LOCK_RETRY_INTERVAL);
         }
+
+        Ok(ret)
     }
 
     fn read(&self) -> Result<State> {
@@ -223,6 +242,36 @@ impl Db {
         data.truncate(len);
 
         Ok(data)
+    }
+}
+
+fn has_refresh_token(arg: &Domain, refresh_token: &str) -> bool {
+    arg.session_token
+        .as_ref()
+        .is_some_and(|itm| itm.refresh_token == refresh_token)
+}
+
+fn open_lock_file(path: &Path) -> Result<File> {
+    let mut opts = OpenOptions::new();
+    opts.read(true).write(true).create(true).truncate(false);
+    set_private_mode(&mut opts);
+
+    opts.open(path).map_err(|err| {
+        Error::internal(format!(
+            "Could not open the file lock at {}: {err}",
+            path.display()
+        ))
+    })
+}
+
+fn try_lock_file(file: &File, path: &Path, deadline: Instant) -> Result<bool> {
+    match file.try_lock() {
+        Ok(()) => Ok(true),
+        Err(TryLockError::WouldBlock) if Instant::now() < deadline => Ok(false),
+        Err(err) => Err(Error::internal(format!(
+            "Could not acquire the file lock at {}: {err}",
+            path.display()
+        ))),
     }
 }
 
@@ -334,6 +383,52 @@ mod tests {
         db.delete("example.com").unwrap();
         db.delete("example.com").unwrap();
         assert!(db.list().unwrap().is_empty());
+    }
+
+    #[test]
+    fn test_renew_session_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(dir.path(), &KEY).unwrap();
+
+        let renew = |refresh_token: &str| {
+            db.renew_session_token("example.com", refresh_token, get_token("renewed"))
+                .unwrap()
+        };
+
+        assert!(renew("refresh-1").is_none());
+        assert!(db.list().unwrap().is_empty());
+
+        db.set_session_token("example.com", get_token("1")).unwrap();
+        let ret = renew("refresh-1").unwrap();
+        assert_eq!(ret.session_token, Some(get_token("renewed")));
+        assert_eq!(db.get("example.com").unwrap(), Some(ret));
+
+        db.set_session_token("example.com", get_token("2")).unwrap();
+        assert_eq!(
+            renew("refresh-1").unwrap().session_token,
+            Some(get_token("2"))
+        );
+
+        db.delete_session_token("example.com").unwrap();
+        assert!(renew("refresh-2").unwrap().session_token.is_none());
+        assert!(db.get_session_token("example.com").unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn test_lock_renewal() {
+        let dir = tempfile::tempdir().unwrap();
+        let db1 = Db::open(dir.path(), &KEY).unwrap();
+        let db2 = Db::open(dir.path(), &KEY).unwrap();
+
+        let lock = db1.lock_renewal("example.com").await.unwrap();
+        drop(db2.lock_renewal("example.org").await.unwrap());
+
+        let ret =
+            tokio::time::timeout(Duration::from_millis(200), db2.lock_renewal("example.com")).await;
+        assert!(ret.is_err());
+
+        drop(lock);
+        db2.lock_renewal("example.com").await.unwrap();
     }
 
     #[test]
