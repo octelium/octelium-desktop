@@ -25,7 +25,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, macos-latest, windows-latest]
+        include:
+          - os: ubuntu-22.04
+            other_engine: liboctelium
+          - os: macos-latest
+            other_engine: daemon
+          - os: windows-latest
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -47,10 +52,109 @@ jobs:
       - run: npm run build
       - run: cargo fmt --all -- --check
         working-directory: src-tauri
-      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo clippy --workspace --all-targets -- -D warnings
         working-directory: src-tauri
       - run: cargo test --workspace
         working-directory: src-tauri
+      - name: Test the ${{ matrix.other_engine }} engine
+        if: matrix.other_engine
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo clippy --package octelium-desktop --all-targets --features "${{ matrix.other_engine }}" -- -D warnings
+          cargo test --package octelium-desktop --features "${{ matrix.other_engine }}"
+        working-directory: src-tauri
+
+  liboctelium:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - os: macos-15
+            target: aarch64-apple-darwin
+          - os: macos-15-intel
+            target: x86_64-apple-darwin
+          - os: macos-26
+            target: aarch64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: octelium/liboctelium
+          ref: main
+          path: liboctelium-source
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            src-tauri
+            liboctelium-source
+      - name: Build liboctelium
+        env:
+          LIBOCTELIUM_SOURCE_DIR: ${{ github.workspace }}/liboctelium-source
+        run: ./scripts/build-liboctelium.sh "${{ matrix.target }}"
+      - name: Connect through the daemon on macOS
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          lib="$GITHUB_WORKSPACE/src-tauri/binaries/liboctelium.dylib"
+          cargo test --locked --package octelium-daemon --test liboctelium \
+            --config "target.${{ matrix.target }}.runner = ['sudo', 'env', 'OCTELIUM_LIB=$lib']" \
+            -- --ignored --nocapture
+        working-directory: src-tauri
+      - name: Connect through the daemon on Linux
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          export OCTELIUM_LIB="$GITHUB_WORKSPACE/src-tauri/binaries/liboctelium.so"
+          cargo test --locked --package octelium-daemon --test liboctelium --no-run
+          unshare -rn cargo test --locked --package octelium-daemon --test liboctelium -- --ignored --nocapture
+        working-directory: src-tauri
+
+  appstore:
+    runs-on: macos-26
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: octelium/liboctelium
+          ref: main
+          path: liboctelium-source
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            src-tauri
+            liboctelium-source
+      - run: npm ci
+      - name: Build and verify the unsigned App Store application
+        env:
+          LIBOCTELIUM_SOURCE_DIR: ${{ github.workspace }}/liboctelium-source
+        run: ./scripts/build-appstore.sh
 
   msrv:
     runs-on: ubuntu-22.04

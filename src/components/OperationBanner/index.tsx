@@ -6,7 +6,7 @@ import {
   type Operation,
 } from "@/gen/client/daemonv1";
 import { getOperationTypeLabel, getPendingOpenURL } from "@/utils/daemon";
-import { openExternal } from "@/utils/native";
+import { openLoginURL } from "@/utils/native";
 import { Button } from "@mantine/core";
 import { useMutation } from "@tanstack/react-query";
 import { ExternalLink, Loader2, X } from "lucide-react";
@@ -28,7 +28,9 @@ const OperationBanner = (props: { operation?: Operation }) => {
   });
 
   const mutationOpen = useMutation({
-    mutationFn: openExternal,
+    mutationFn: async (arg: { id: string; url: string }) => {
+      await openLoginURL(arg.id, arg.url);
+    },
   });
 
   if (!op) {
@@ -56,7 +58,7 @@ const OperationBanner = (props: { operation?: Operation }) => {
                 size="xs"
                 leftSection={<ExternalLink size={13} aria-hidden />}
                 loading={mutationOpen.isPending}
-                onClick={() => mutationOpen.mutate(url)}
+                onClick={() => mutationOpen.mutate({ id: op.id, url })}
               >
                 Open the browser again
               </Button>

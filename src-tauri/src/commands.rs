@@ -10,6 +10,7 @@ use url::Url;
 
 const UNARY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
+use crate::backend::ENGINE;
 use crate::state::AppState;
 use crate::tray::{self, TraySummary};
 
@@ -88,7 +89,9 @@ pub struct AppInfo {
     pub version: String,
     pub platform: String,
     pub arch: String,
-    pub daemon_address: String,
+    pub engine: String,
+    pub backend: String,
+    pub daemon_address: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -135,6 +138,7 @@ pub async fn grpc_unary(
     let ret = tokio::time::timeout(
         UNARY_TIMEOUT,
         state
+            .backend
             .client
             .unary(target.into(), domain.as_deref(), &method, request),
     )
@@ -158,6 +162,7 @@ pub async fn grpc_server_streaming<R: Runtime>(
 
     let mut stream = app
         .state::<AppState>()
+        .backend
         .client
         .server_streaming(target, domain.as_deref(), &method, request)
         .await?;
@@ -226,7 +231,7 @@ pub async fn grpc_invalidate_domain(
     state: State<'_, AppState>,
     domain: String,
 ) -> Result<(), CommandError> {
-    state.client.invalidate_domain(&domain).await;
+    state.backend.client.invalidate_domain(&domain).await;
     Ok(())
 }
 
@@ -239,7 +244,9 @@ pub async fn get_app_info<R: Runtime>(
         version: app.package_info().version.to_string(),
         platform: tauri_plugin_os::platform().to_string(),
         arch: tauri_plugin_os::arch().to_string(),
-        daemon_address: state.client.address().to_string(),
+        engine: ENGINE.to_string(),
+        backend: state.backend.name().to_string(),
+        daemon_address: state.backend.client.address().map(str::to_string),
     })
 }
 
@@ -284,22 +291,68 @@ pub async fn set_appearance<R: Runtime>(
     Ok(())
 }
 
-#[tauri::command(rename_all = "camelCase")]
-pub async fn open_external(url: String) -> Result<(), CommandError> {
-    let parsed = Url::parse(&url).map_err(|err| CommandError::invalid_argument(err.to_string()))?;
+fn parse_external_url(url: &str) -> Result<Url, CommandError> {
+    let ret = Url::parse(url).map_err(|err| CommandError::invalid_argument(err.to_string()))?;
 
-    if parsed.scheme() != "https" {
+    if ret.scheme() != "https" {
         return Err(CommandError::invalid_argument(
             "Only HTTPS URLs can be opened by this application",
         ));
     }
 
-    if parsed.host().is_none() {
+    if ret.host().is_none() {
         return Err(CommandError::invalid_argument("The URL has no host"));
     }
 
-    tauri_plugin_opener::open_url(parsed.as_str(), None::<&str>)
-        .map_err(|err| CommandError::internal(err.to_string()))
+    Ok(ret)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn open_external(state: State<'_, AppState>, url: String) -> Result<(), CommandError> {
+    let url = parse_external_url(&url)?;
+
+    state
+        .backend
+        .open_url(url.as_str())
+        .map_err(CommandError::internal)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn open_login_url(
+    state: State<'_, AppState>,
+    operation_id: String,
+    url: String,
+) -> Result<(), CommandError> {
+    let url = parse_external_url(&url)?;
+
+    state
+        .backend
+        .open_login_url(&operation_id, url.as_str())
+        .await
+        .map_err(CommandError::internal)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn get_launch_at_login<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, AppState>,
+) -> Result<bool, CommandError> {
+    state
+        .backend
+        .is_launch_at_login(&app)
+        .map_err(CommandError::internal)
+}
+
+#[tauri::command(rename_all = "camelCase")]
+pub async fn set_launch_at_login<R: Runtime>(
+    app: AppHandle<R>,
+    state: State<'_, AppState>,
+    enabled: bool,
+) -> Result<(), CommandError> {
+    state
+        .backend
+        .set_launch_at_login(&app, enabled)
+        .map_err(CommandError::internal)
 }
 
 #[tauri::command(rename_all = "camelCase")]
@@ -340,6 +393,20 @@ pub async fn quit_app<R: Runtime>(app: AppHandle<R>) -> Result<(), CommandError>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_parse_external_url() {
+        assert!(parse_external_url("https://example.com/login?octelium_req=a").is_ok());
+
+        for arg in [
+            "",
+            "example.com",
+            "http://example.com",
+            "file:///etc/passwd",
+        ] {
+            assert!(parse_external_url(arg).is_err(), "{arg}");
+        }
+    }
 
     #[test]
     fn test_parse_color() {

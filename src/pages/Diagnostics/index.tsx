@@ -14,7 +14,7 @@ import {
   isConnected,
 } from "@/utils/daemon";
 import { useAppSelector } from "@/utils/hooks";
-import { getAppInfo, isNative, type AppInfo } from "@/utils/native";
+import { useAppInfo } from "@/utils/hooks/appInfo";
 import { currentAppVersion } from "@/utils/version";
 import { Button } from "@mantine/core";
 import { AppWindow, Check, ClipboardCopy, Cpu, Globe } from "lucide-react";
@@ -31,17 +31,10 @@ const Diagnostics = () => {
   const status = useAppSelector((state) => state.daemon.status);
   const availability = useAppSelector((state) => state.daemon.availability);
   const error = useAppSelector((state) => state.daemon.error);
-  const [appInfo, setAppInfo] = useState<AppInfo | undefined>(undefined);
+  const appInfo = useAppInfo();
+  const isExtension = appInfo?.backend === "extension";
   const [copied, setCopied] = useState(false);
   const timeoutRef = useRef<number | undefined>(undefined);
-
-  useEffect(() => {
-    if (!isNative()) {
-      return;
-    }
-
-    void getAppInfo().then(setAppInfo).catch(() => {});
-  }, []);
 
   useEffect(() => () => window.clearTimeout(timeoutRef.current), []);
 
@@ -51,6 +44,8 @@ const Diagnostics = () => {
         version: currentAppVersion ?? "development",
         platform: appInfo?.platform,
         arch: appInfo?.arch,
+        engine: appInfo?.engine,
+        backend: appInfo?.backend,
         daemonAddress: appInfo?.daemonAddress,
       },
       daemon: {
@@ -92,7 +87,7 @@ const Diagnostics = () => {
     <div className="w-full">
       <PageHeader
         title="Diagnostics"
-        description="Runtime information for troubleshooting the application and the local daemon."
+        description="Runtime information for troubleshooting the application and its Connections."
         actions={
           <Button
             variant="default"
@@ -113,8 +108,12 @@ const Diagnostics = () => {
 
       <div className="flex flex-col gap-4">
         <SectionCard
-          title="Daemon"
-          description="The privileged Octelium daemon of this machine"
+          title={isExtension ? "Network extension" : "Daemon"}
+          description={
+            isExtension
+              ? "The VPN of this application that is managed by macOS"
+              : "The privileged Octelium daemon of this machine"
+          }
           icon={<Cpu size={14} strokeWidth={2.25} />}
           actions={
             <Label tone={availability === "available" ? "emerald" : "rose"} dot>
@@ -137,9 +136,11 @@ const Diagnostics = () => {
             <InfoItem title="OS principal">
               {info?.principal?.name || info?.principal?.id || "—"}
             </InfoItem>
-            <InfoItem title="Socket">
-              <Mono>{appInfo?.daemonAddress ?? "—"}</Mono>
-            </InfoItem>
+            {!isExtension && (
+              <InfoItem title="Socket">
+                <Mono>{appInfo?.daemonAddress ?? "—"}</Mono>
+              </InfoItem>
+            )}
             <InfoItem title="State revision">
               <span className="tabular-nums">{status?.revision ?? "—"}</span>
             </InfoItem>
@@ -157,6 +158,7 @@ const Diagnostics = () => {
             </InfoItem>
             <InfoItem title="Platform">{appInfo?.platform ?? "—"}</InfoItem>
             <InfoItem title="Architecture">{appInfo?.arch ?? "—"}</InfoItem>
+            <InfoItem title="Engine">{appInfo?.engine ?? "—"}</InfoItem>
           </InfoGrid>
         </SectionCard>
 

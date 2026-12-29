@@ -30,6 +30,49 @@ npm run tauri build -- --no-bundle
 
 Run the executable in `src-tauri/target/release/` with an Octelium daemon running.
 
+### Engines
+
+The application is built with one of two engines:
+
+| Engine | Default for | Connections |
+| --- | --- | --- |
+| `liboctelium` | macOS | [liboctelium](https://github.com/octelium/liboctelium), through a network extension or through `octelium-desktop-daemon` |
+| `daemon` | Linux, Windows | `octelium daemon` of the [Octelium CLI](https://github.com/octelium/octelium) |
+
+Set the engine explicitly with a Cargo feature. liboctelium currently supports macOS and Linux.
+
+```bash
+npm run tauri build -- --no-bundle --features daemon
+```
+
+### Run on macOS without signing
+
+macOS only runs a network extension that is signed with the provisioning profile of an Apple developer team. An unsigned build connects through a privileged daemon that uses liboctelium instead. This requires the liboctelium repository at `../liboctelium`, or at `LIBOCTELIUM_SOURCE_DIR`.
+
+```bash
+npm run sidecar
+npm run tauri build -- --bundles app --config src-tauri/tauri.liboctelium.conf.json --config src-tauri/tauri.unsigned.conf.json
+sudo "src-tauri/target/release/bundle/macos/Octelium Desktop.app/Contents/MacOS/octelium-desktop-daemon" daemon
+```
+
+Use `npm run sidecar -- --engine daemon`, `--features daemon` and `src-tauri/tauri.bundle.conf.json` in order to bundle `octelium daemon` instead.
+
+### Build for the App Store
+
+The App Store application is sandboxed. It has no daemon: its Connections run in a packet tunnel network extension, its credentials are encrypted with a key that is stored in the Keychain and its sign in uses the system authentication session.
+
+```bash
+export OCTELIUM_TEAM_ID=...
+export OCTELIUM_SIGNING_IDENTITY="Apple Distribution: ..."
+export OCTELIUM_APP_PROFILE=path/to/app.provisionprofile
+export OCTELIUM_TUNNEL_PROFILE=path/to/tunnel.provisionprofile
+export OCTELIUM_INSTALLER_IDENTITY="3rd Party Mac Developer Installer: ..."
+export OCTELIUM_BUILD_NUMBER=1
+npm run appstore
+```
+
+The App IDs `com.octelium.desktop` and `com.octelium.desktop.tunnel` need the Network Extensions and App Groups capabilities. Use an `Apple Development` identity with development profiles in order to run the network extension on a registered Mac without publishing the application. The script builds and verifies the bundle without any identity as well, but macOS refuses to run its network extension.
+
 ## License
 
 Apache License 2.0. See [LICENSE](LICENSE).

@@ -1,0 +1,20 @@
+{
+  "bundle": {
+    "externalBin": ["binaries/octelium-desktop-daemon"],
+    "macOS": {
+      "frameworks": ["binaries/liboctelium.dylib"]
+    },
+    "linux": {
+      "deb": {
+        "files": {
+          "/usr/lib/octelium-desktop/liboctelium.so": "binaries/liboctelium.so"
+        }
+      },
+      "rpm": {
+        "files": {
+          "/usr/lib/octelium-desktop/liboctelium.so": "binaries/liboctelium.so"
+        }
+      }
+    }
+  }
+}

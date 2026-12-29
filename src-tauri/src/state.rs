@@ -2,19 +2,20 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
-use octelium_grpc::Client;
 use tokio::sync::oneshot;
 
+use crate::backend::Backend;
+
 pub struct AppState {
-    pub client: Client,
+    pub backend: Backend,
     next_call_id: AtomicU64,
     calls: Mutex<HashMap<u64, oneshot::Sender<()>>>,
 }
 
 impl AppState {
-    pub fn new(client: Client) -> Self {
+    pub fn new(backend: Backend) -> Self {
         Self {
-            client,
+            backend,
             next_call_id: AtomicU64::new(1),
             calls: Mutex::new(HashMap::new()),
         }

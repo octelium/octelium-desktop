@@ -1,7 +1,10 @@
 import { Card } from "@/components/Card";
 import CopyText from "@/components/CopyText";
 import Notice from "@/components/Notice";
+import type { Availability } from "@/features/daemon/slice";
 import { useAppSelector } from "@/utils/hooks";
+import { useAppInfo } from "@/utils/hooks/appInfo";
+import type { AppInfo } from "@/utils/native";
 import { Loader2, ServerCrash, ShieldAlert } from "lucide-react";
 import { twMerge } from "@/utils/tailwind";
 
@@ -11,21 +14,53 @@ const COMMANDS: Record<string, string> = {
   macos: "sudo launchctl kickstart -k system/com.octelium.desktop.daemon",
 };
 
-const DaemonUnavailable = (props: { platform?: string; compact?: boolean }) => {
+const getMessage = (
+  availability: Availability,
+  appInfo?: AppInfo,
+): { title: string; description: string } => {
+  if (appInfo?.backend === "extension") {
+    return availability === "unknown"
+      ? {
+          title: "Opening Octelium",
+          description: "The application is opening its local state.",
+        }
+      : {
+          title: "Octelium is not available",
+          description:
+            "The application could not open its local state and it retries on its own.",
+        };
+  }
+
+  switch (availability) {
+    case "unknown":
+      return {
+        title: "Checking the Octelium daemon",
+        description:
+          "The application is waiting for the local daemon to respond.",
+      };
+    case "incompatible":
+      return {
+        title: "The Octelium daemon is incompatible",
+        description:
+          "Update both the Octelium desktop application and the Octelium daemon to the same release.",
+      };
+    default:
+      return {
+        title: "The Octelium daemon is not running",
+        description:
+          "Start the privileged Octelium daemon and this application reconnects on its own.",
+      };
+  }
+};
+
+const DaemonUnavailable = (props: { compact?: boolean }) => {
+  const appInfo = useAppInfo();
   const availability = useAppSelector((state) => state.daemon.availability);
   const error = useAppSelector((state) => state.daemon.error);
-  const command = COMMANDS[props.platform ?? ""];
+  const command =
+    appInfo?.backend === "daemon" ? COMMANDS[appInfo.platform] : undefined;
   const checking = availability === "unknown";
-  const title = checking
-    ? "Checking the Octelium daemon"
-    : availability === "incompatible"
-      ? "The Octelium daemon is incompatible"
-      : "The Octelium daemon is not running";
-  const description = checking
-    ? "The application is waiting for the local daemon to respond."
-    : availability === "incompatible"
-      ? "Update both the Octelium desktop application and the Octelium daemon to the same release."
-      : "Start the privileged Octelium daemon and this application reconnects on its own.";
+  const { title, description } = getMessage(availability, appInfo);
 
   if (props.compact) {
     return (

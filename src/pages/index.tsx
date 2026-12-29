@@ -33,7 +33,7 @@ const Root = () => {
   useDaemonWatch();
   useSelectedDomain();
   useSessionCacheLifecycle();
-  const { platform, trayError } = useNativeIntegration(setSignOutDomain);
+  const { trayError } = useNativeIntegration(setSignOutDomain);
 
   useEffect(() => {
     mainRef.current?.scrollTo({ top: 0 });
@@ -67,7 +67,7 @@ const Root = () => {
                 </Notice>
               )}
               {availability !== "available" && (
-                <DaemonUnavailable compact platform={platform} />
+                <DaemonUnavailable compact />
               )}
               {availability === "available" && (
                 <OperationBanner operation={getActiveOperation(domainState)} />
@@ -75,7 +75,7 @@ const Root = () => {
               <Outlet />
             </div>
           ) : (
-            <DaemonUnavailable platform={platform} />
+            <DaemonUnavailable />
           )}
         </main>
       </div>

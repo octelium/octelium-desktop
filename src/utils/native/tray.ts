@@ -13,7 +13,7 @@ import {
   isConnected,
   isConnectionBusy,
 } from "@/utils/daemon";
-import { openExternal, type TraySummary } from "@/utils/native";
+import { openLoginURL, type TraySummary } from "@/utils/native";
 
 export type TrayAction = {
   action: "connect" | "disconnect" | "sign-in" | "sign-out" | "navigate";
@@ -91,7 +91,7 @@ export const handleTrayAction = async (
       handlers.selectDomain(operation.domain || domain);
       const url = getPendingOpenURL({ domain, lastOperation: operation });
       if (url) {
-        await openExternal(url);
+        await openLoginURL(operation.id, url);
       }
       return;
     }

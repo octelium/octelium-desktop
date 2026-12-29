@@ -2,7 +2,7 @@ import { getErrorMessage } from "@/features/daemon/actions";
 import { useSelectDomain } from "@/features/daemon/hooks";
 import { ConnectionStatus_State } from "@/gen/client/daemonv1";
 import { useAppSelector } from "@/utils/hooks";
-import { getAppInfo, isNative, notify, showWindow, updateTray } from "@/utils/native";
+import { isNative, notify, showWindow, updateTray } from "@/utils/native";
 import {
   getTraySummary,
   handleTrayAction,
@@ -17,7 +17,6 @@ import { useNavigate } from "react-router-dom";
 export const useNativeIntegration = (onSignOut: (domain: string) => void) => {
   const navigate = useNavigate();
   const selectDomain = useSelectDomain();
-  const [platform, setPlatform] = useState<string | undefined>(undefined);
   const [trayError, setTrayError] = useState<string | undefined>(undefined);
 
   const availability = useAppSelector((state) => state.daemon.availability);
@@ -45,16 +44,6 @@ export const useNativeIntegration = (onSignOut: (domain: string) => void) => {
   useEffect(() => {
     closeToTrayRef.current = closeToTray;
   }, [closeToTray]);
-
-  useEffect(() => {
-    if (!isNative()) {
-      return;
-    }
-
-    void getAppInfo()
-      .then((ret) => setPlatform(ret.platform))
-      .catch(() => {});
-  }, []);
 
   useEffect(() => {
     if (!isNative() || !isLoaded || isShownRef.current) {
@@ -190,5 +179,5 @@ export const useNativeIntegration = (onSignOut: (domain: string) => void) => {
     }
   }, [notifications, status]);
 
-  return { platform, trayError };
+  return { trayError };
 };

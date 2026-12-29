@@ -4,6 +4,16 @@ permissions: {}
 
 on:
   workflow_dispatch:
+    inputs:
+      macos_engine:
+        description: The engine of the macOS application
+        type: choice
+        options: [liboctelium, daemon]
+        default: liboctelium
+      liboctelium_ref:
+        description: The liboctelium branch, tag or commit that is bundled
+        required: false
+        default: main
 
 jobs:
   resolve-cli:
@@ -85,6 +95,9 @@ jobs:
             upgrade_bundles: nsis,msi
             executable: octelium-desktop.exe
     runs-on: ${{ matrix.runner }}
+    env:
+      ENGINE: ${{ matrix.os == 'darwin' && inputs.macos_engine || 'daemon' }}
+      BUNDLE_CONFIG: ${{ matrix.os == 'darwin' && inputs.macos_engine == 'liboctelium' && 'src-tauri/tauri.liboctelium.conf.json' || matrix.bundle_config }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -94,6 +107,13 @@ jobs:
           repository: octelium/octelium
           ref: ${{ needs.resolve-cli.outputs.commit }}
           path: octelium-source
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        if: env.ENGINE == 'liboctelium'
+        with:
+          repository: octelium/liboctelium
+          ref: ${{ inputs.liboctelium_ref }}
+          path: liboctelium-source
           persist-credentials: false
       - uses: actions/setup-node@v6
         with:
@@ -118,7 +138,14 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libarchive-tools libfuse2 patchelf rpm xdg-utils zstd
       - run: npm ci
+      - name: Build the liboctelium daemon
+        if: env.ENGINE == 'liboctelium'
+        env:
+          LIBOCTELIUM_SOURCE_DIR: ${{ github.workspace }}/liboctelium-source
+        shell: bash
+        run: npm run sidecar -- --engine liboctelium --target "${{ matrix.target }}"
       - name: Build Octelium CLI from main
+        if: env.ENGINE == 'daemon'
         env:
           OCTELIUM_COMMIT: ${{ needs.resolve-cli.outputs.commit }}
           WIREGUARD_NT_SHA256: 772c0b1463d8d2212716f43f06f4594d880dea4f735165bd68e388fc41b81605
@@ -148,7 +175,7 @@ jobs:
           printf '%s\n' "$OCTELIUM_COMMIT" > "src-tauri/binaries/octelium-desktop-daemon-${{ matrix.target }}.version"
       - name: Build upgrade baseline
         shell: bash
-        run: npm run tauri build -- --target "${{ matrix.target }}" --bundles "${{ matrix.upgrade_bundles }}" --config "${{ matrix.bundle_config }}" --config src-tauri/tauri.unsigned.conf.json --config '{"version":"0.0.1"}' --ignore-version-mismatches
+        run: npm run tauri build -- --target "${{ matrix.target }}" --bundles "${{ matrix.upgrade_bundles }}" --features "$ENGINE" --config "$BUNDLE_CONFIG" --config src-tauri/tauri.unsigned.conf.json --config '{"version":"0.0.1"}' --ignore-version-mismatches
       - name: Build macOS upgrade baseline
         if: matrix.os == 'darwin'
         shell: bash
@@ -173,7 +200,7 @@ jobs:
           rm -rf "$target/bundle"
       - name: Build application
         shell: bash
-        run: npm run tauri build -- --target "${{ matrix.target }}" --bundles "${{ matrix.bundles }}" --config "${{ matrix.bundle_config }}" --config src-tauri/tauri.unsigned.conf.json
+        run: npm run tauri build -- --target "${{ matrix.target }}" --bundles "${{ matrix.bundles }}" --features "$ENGINE" --config "$BUNDLE_CONFIG" --config src-tauri/tauri.unsigned.conf.json
       - name: Build macOS installer package
         if: matrix.os == 'darwin'
         shell: bash
@@ -212,8 +239,12 @@ jobs:
           while IFS= read -r -d '' file; do
             cp "$file" "$output/octelium-desktop-${{ matrix.os }}-${{ matrix.arch }}-$(basename "$file")"
           done < <(find "$target/bundle" -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' -o -name '*.dmg' -o -name '*.pkg.tar.zst' -o -name '*.msi' -o -name '*.pkg' -o -name '*-setup.exe' \) -print0)
-          cp "src-tauri/binaries/octelium-desktop-daemon-${{ matrix.target }}${{ matrix.os == 'windows' && '.exe' || '' }}" "$output/octelium-cli-main-${{ matrix.os }}-${{ matrix.arch }}${{ matrix.os == 'windows' && '.exe' || '' }}"
-          cp "src-tauri/binaries/octelium-desktop-daemon-${{ matrix.target }}.version" "$output/OCTELIUM_CLI_COMMIT"
+          if [[ "$ENGINE" == "liboctelium" ]]; then
+            cp src-tauri/binaries/LIBOCTELIUM_COMMIT "$output/LIBOCTELIUM_COMMIT"
+          else
+            cp "src-tauri/binaries/octelium-desktop-daemon-${{ matrix.target }}${{ matrix.os == 'windows' && '.exe' || '' }}" "$output/octelium-cli-main-${{ matrix.os }}-${{ matrix.arch }}${{ matrix.os == 'windows' && '.exe' || '' }}"
+            cp "src-tauri/binaries/octelium-desktop-daemon-${{ matrix.target }}.version" "$output/OCTELIUM_CLI_COMMIT"
+          fi
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: octelium-desktop-${{ matrix.os }}-${{ matrix.arch }}
@@ -229,3 +260,4 @@ jobs:
     uses: ./.github/workflows/installer-test.yaml
     with:
       artifact_prefix: octelium-desktop
+      macos_engine: ${{ inputs.macos_engine }}

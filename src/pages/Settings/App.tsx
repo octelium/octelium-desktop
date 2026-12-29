@@ -3,9 +3,15 @@ import ExternalLink from "@/components/ExternalLink";
 import Label from "@/components/Label";
 import Notice from "@/components/Notice";
 import SettingRow from "@/components/SettingRow";
+import { getErrorMessage } from "@/features/daemon/actions";
 import { setPrefs } from "@/features/prefs/slice";
 import { useAppDispatch, useAppSelector } from "@/utils/hooks";
-import { isNative } from "@/utils/native";
+import { useAppInfo } from "@/utils/hooks/appInfo";
+import {
+  getLaunchAtLogin,
+  isNative,
+  setLaunchAtLogin as saveLaunchAtLogin,
+} from "@/utils/native";
 import type { Prefs, ThemeMode } from "@/utils/prefs";
 import {
   currentAppVersion,
@@ -15,7 +21,6 @@ import {
 } from "@/utils/version";
 import { SegmentedControl, Switch } from "@mantine/core";
 import { useQuery } from "@tanstack/react-query";
-import { disable, enable, isEnabled } from "@tauri-apps/plugin-autostart";
 import {
   isPermissionGranted,
   requestPermission,
@@ -69,8 +74,10 @@ const AppSettings = () => {
   const prefs = useAppSelector((state) => state.prefs.prefs);
   const prefsError = useAppSelector((state) => state.prefs.error);
   const [error, setError] = useState<string | undefined>(undefined);
+  const appInfo = useAppInfo();
   const latestVersionQuery = useQuery({
     queryKey: ["github", "octelium-desktop", "latest-release"],
+    enabled: !isNative() || appInfo?.backend === "daemon",
     queryFn: getLatestAppVersion,
     staleTime: 6 * 60 * 60 * 1000,
     retry: false,
@@ -89,15 +96,13 @@ const AppSettings = () => {
       return;
     }
 
-    void isEnabled()
+    void getLaunchAtLogin()
       .then((ret) => {
         if (ret !== prefs.launchAtLogin) {
           dispatch(setPrefs({ prefs: { ...prefs, launchAtLogin: ret } }));
         }
       })
-      .catch((err) =>
-        setError(err instanceof Error ? err.message : String(err)),
-      );
+      .catch((err) => setError(getErrorMessage(err)));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -110,10 +115,10 @@ const AppSettings = () => {
 
     try {
       setError(undefined);
-      await (value ? enable() : disable());
+      await saveLaunchAtLogin(value);
     } catch (err) {
       set({ launchAtLogin: !value });
-      setError(err instanceof Error ? err.message : String(err));
+      setError(getErrorMessage(err));
     }
   };
 

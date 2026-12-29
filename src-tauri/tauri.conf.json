@@ -43,7 +43,7 @@
     ],
     "category": "Utility",
     "shortDescription": "The Octelium desktop application",
-    "longDescription": "The Octelium desktop application controls the local Octelium daemon in order to authenticate to and connect Octelium Clusters.",
+    "longDescription": "The Octelium desktop application authenticates to and connects Octelium Clusters.",
     "copyright": "Copyright Octelium Labs, LLC. All rights reserved.",
     "licenseFile": "../LICENSE",
     "windows": {

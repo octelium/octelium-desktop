@@ -37,7 +37,7 @@ import {
   type ConnectivityTone,
 } from "@/utils/daemon";
 import { useAppSelector } from "@/utils/hooks";
-import { openExternal } from "@/utils/native";
+import { openLoginURL } from "@/utils/native";
 import { getUserDisplayName, getUserPicURL } from "@/utils/octelium";
 import { Button } from "@mantine/core";
 import type { Timestamp } from "@octelium/apis/google/protobuf/timestamp";
@@ -189,7 +189,7 @@ const Connection = () => {
       const operation = await authenticateBrowser(domain!);
       const url = getPendingOpenURL({ domain: domain!, lastOperation: operation });
       if (url) {
-        await openExternal(url);
+        await openLoginURL(operation.id, url);
       }
     },
   });

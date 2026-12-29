@@ -25,14 +25,60 @@ const hostTargets = {
   "win32:arm64": "aarch64-pc-windows-msvc",
 };
 
-const targetIndex = process.argv.indexOf("--target");
-const target = targetIndex === -1
-  ? hostTargets[`${process.platform}:${process.arch}`]
-  : process.argv[targetIndex + 1];
+function getFlag(name) {
+  const index = process.argv.indexOf(name);
+  return index === -1 ? undefined : process.argv[index + 1];
+}
+
+function run(command, args, env) {
+  const ret = spawnSync(command, args, {
+    stdio: "inherit",
+    env: { ...process.env, ...env },
+  });
+  if (ret.status !== 0) {
+    throw ret.error ?? new Error(`${command} failed with the status ${ret.status}`);
+  }
+}
+
+const target = getFlag("--target") ?? hostTargets[`${process.platform}:${process.arch}`];
 const platform = targets[target];
 
 if (!platform) {
   throw new Error(`Unsupported target: ${target ?? `${process.platform}:${process.arch}`}`);
+}
+
+const engine = getFlag("--engine") ?? (platform.os === "darwin" ? "liboctelium" : "daemon");
+if (!["liboctelium", "daemon"].includes(engine)) {
+  throw new Error(`Unsupported engine: ${engine}`);
+}
+if (engine === "liboctelium" && platform.os === "windows") {
+  throw new Error("liboctelium does not support Windows yet. Use --engine daemon instead");
+}
+
+const outputDir = resolve("src-tauri/binaries");
+const sidecarPath = join(outputDir, `octelium-desktop-daemon-${target}${platform.extension}`);
+const versionPath = join(outputDir, `octelium-desktop-daemon-${target}.version`);
+
+if (engine === "liboctelium") {
+  const { version } = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
+
+  await mkdir(outputDir, { recursive: true });
+  run("bash", ["scripts/build-liboctelium.sh", target]);
+  run("cargo", [
+    "build", "--release", "--locked",
+    "--manifest-path", "src-tauri/Cargo.toml",
+    "--package", "octelium-daemon",
+    "--target", target,
+  ], { OCTELIUM_DESKTOP_VERSION: version });
+
+  await copyFile(
+    join("src-tauri/target", target, "release/octelium-desktop-daemon"),
+    sidecarPath,
+  );
+  await chmod(sidecarPath, 0o755);
+  await writeFile(versionPath, `liboctelium-${version}\n`);
+  process.stdout.write(`Prepared the liboctelium daemon ${version} for ${target}\n`);
+  process.exit(0);
 }
 
 const requestHeaders = { "User-Agent": "octelium-desktop-sidecar" };
@@ -60,9 +106,6 @@ if (!/^[A-Za-z0-9._-]+$/.test(tag)) {
 const archiveExtension = platform.os === "windows" ? "zip" : "tar.gz";
 const archiveName = `octelium-${platform.os}-${platform.arch}.${archiveExtension}`;
 const checksumName = "SHA256SUMS";
-const outputDir = resolve("src-tauri/binaries");
-const sidecarPath = join(outputDir, `octelium-desktop-daemon-${target}${platform.extension}`);
-const versionPath = join(outputDir, `octelium-desktop-daemon-${target}.version`);
 
 await mkdir(outputDir, { recursive: true });
 

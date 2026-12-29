@@ -14,7 +14,7 @@ import {
   Operation_State,
   Operation_Type,
 } from "@/gen/client/daemonv1";
-import { openExternal } from "@/utils/native";
+import { openLoginURL } from "@/utils/native";
 import { beforeEach, expect, test, vi } from "vitest";
 
 import { getTraySummary, handleTrayAction } from "./tray";
@@ -25,7 +25,7 @@ vi.mock("@/features/daemon/actions", () => ({
   disconnect: vi.fn(),
   logout: vi.fn(),
 }));
-vi.mock("@/utils/native", () => ({ openExternal: vi.fn() }));
+vi.mock("@/utils/native", () => ({ openLoginURL: vi.fn() }));
 
 const handlers = {
   selected: "selected.example.com",
@@ -37,6 +37,7 @@ const handlers = {
 beforeEach(() => {
   vi.resetAllMocks();
   vi.mocked(authenticateBrowser).mockResolvedValue(Operation.create({
+    id: "operation",
     domain: "canonical.example.com",
     state: Operation_State.WAITING_FOR_USER,
     action: {
@@ -121,7 +122,7 @@ test("tray sign in opens the browser for the event Cluster", async () => {
   expect(handlers.navigate).toHaveBeenCalledWith("/connection");
   expect(authenticateBrowser).toHaveBeenCalledWith("example.com");
   expect(handlers.selectDomain).toHaveBeenLastCalledWith("canonical.example.com");
-  expect(openExternal).toHaveBeenCalledWith("https://example.com/login");
+  expect(openLoginURL).toHaveBeenCalledWith("operation", "https://example.com/login");
 });
 
 test("tray sign in uses the selected Cluster when no domain is supplied", async () => {
@@ -135,7 +136,7 @@ test("tray sign in opens the form before any Cluster is configured", async () =>
 
   expect(handlers.navigate).toHaveBeenCalledWith("/connection");
   expect(authenticateBrowser).not.toHaveBeenCalled();
-  expect(openExternal).not.toHaveBeenCalled();
+  expect(openLoginURL).not.toHaveBeenCalled();
 });
 
 test("tray sign in only opens a pending browser action", async () => {
@@ -152,12 +153,12 @@ test("tray sign in only opens a pending browser action", async () => {
   await handleTrayAction({ action: "sign-in" }, handlers);
 
   expect(handlers.selectDomain).toHaveBeenLastCalledWith(handlers.selected);
-  expect(openExternal).not.toHaveBeenCalled();
+  expect(openLoginURL).not.toHaveBeenCalled();
 });
 
 test("tray sign in propagates request and browser failures", async () => {
   const error = new Error("Could not open the browser");
-  vi.mocked(openExternal).mockRejectedValueOnce(error);
+  vi.mocked(openLoginURL).mockRejectedValueOnce(error);
   await expect(handleTrayAction({ action: "sign-in" }, handlers)).rejects.toBe(error);
 
   vi.mocked(authenticateBrowser).mockRejectedValueOnce(error);

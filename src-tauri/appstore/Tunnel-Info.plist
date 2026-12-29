@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleDisplayName</key>
+    <string>Octelium Tunnel</string>
+    <key>CFBundleExecutable</key>
+    <string>OcteliumTunnel</string>
+    <key>CFBundleIdentifier</key>
+    <string>@TUNNEL_BUNDLE_ID@</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>OcteliumTunnel</string>
+    <key>CFBundlePackageType</key>
+    <string>XPC!</string>
+    <key>CFBundleShortVersionString</key>
+    <string>@VERSION@</string>
+    <key>CFBundleSupportedPlatforms</key>
+    <array>
+        <string>MacOSX</string>
+    </array>
+    <key>CFBundleVersion</key>
+    <string>@BUILD_NUMBER@</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>@MIN_OS@</string>
+    <key>NSExtension</key>
+    <dict>
+        <key>NSExtensionPointIdentifier</key>
+        <string>com.apple.networkextension.packet-tunnel</string>
+        <key>NSExtensionPrincipalClass</key>
+        <string>OcteliumPacketTunnelProvider</string>
+    </dict>
+    <key>NSHumanReadableCopyright</key>
+    <string>Copyright Octelium Labs, LLC. All rights reserved.</string>
+    <key>OcteliumAppGroup</key>
+    <string>@APP_GROUP@</string>
+    <key>OcteliumKeychainGroup</key>
+    <string>@KEYCHAIN_GROUP@</string>
+    <key>OcteliumTunnelBundleID</key>
+    <string>@TUNNEL_BUNDLE_ID@</string>
+</dict>
+</plist>

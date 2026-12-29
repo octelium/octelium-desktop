@@ -29,7 +29,7 @@ import {
   isConnectionBusy,
 } from "@/utils/daemon";
 import { useAppSelector } from "@/utils/hooks";
-import { openExternal } from "@/utils/native";
+import { openLoginURL } from "@/utils/native";
 import { ActionIcon, Button, Menu } from "@mantine/core";
 import { useMutation } from "@tanstack/react-query";
 import {
@@ -103,7 +103,7 @@ const ClusterItem = (props: { item: DomainState }) => {
         op.state === Operation_State.WAITING_FOR_USER &&
         op.action?.type.oneofKind === "openURL"
       ) {
-        await openExternal(op.action.type.openURL.url);
+        await openLoginURL(op.id, op.action.type.openURL.url);
       }
     },
   });

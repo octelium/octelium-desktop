@@ -17,6 +17,7 @@ import {
 } from "@/gen/client/daemonv1";
 import { isAuthenticated, isConnected } from "@/utils/daemon";
 import { useAppSelector } from "@/utils/hooks";
+import { useAppInfo } from "@/utils/hooks/appInfo";
 import { listAllServices } from "@/utils/resources";
 import {
   ActionIcon,
@@ -336,6 +337,7 @@ const DomainSettingsEditor = (props: {
 }) => {
   const { domain, state } = props;
   const [advanced, setAdvanced] = useState(false);
+  const isLibOctelium = useAppInfo()?.engine === "liboctelium";
 
   const current = state?.settings;
   const [settings, setSettings] = useState<DomainSettings>(() =>
@@ -433,18 +435,18 @@ const DomainSettingsEditor = (props: {
           title="Saved"
           icon={<Check size={15} aria-hidden />}
         >
-          The settings of the Cluster were stored by the daemon.
+          The settings of the Cluster were saved.
         </Notice>
       )}
 
       <SectionCard
         title={domain}
-        description="Stored by the Octelium daemon and used by the next Connection"
+        description="Stored on this device and used by the next Connection"
         icon={<Plug size={14} strokeWidth={2.25} />}
       >
         <SettingRow
           title="Auto connect"
-          description="The daemon connects this Cluster on its own whenever usable credentials are available."
+          description="Octelium connects this Cluster on its own whenever usable credentials are available."
         >
           <Switch
             aria-label="Auto connect"
@@ -461,7 +463,7 @@ const DomainSettingsEditor = (props: {
 
         <SettingRow
           title="Tunnel mode"
-          description="Automatic lets the daemon choose the best tunnel for this host."
+          description="Automatic lets Octelium choose the best tunnel for this host."
         >
           <Select
             aria-label="Tunnel mode"
@@ -511,7 +513,7 @@ const DomainSettingsEditor = (props: {
         <div className="flex flex-col gap-4">
           <SectionCard
             title="Networking"
-            description="Low-level options of the tunnel and of the host DNS"
+            description="Low-level options of the tunnel"
             icon={<Network size={14} strokeWidth={2.25} />}
           >
             <SettingRow
@@ -528,22 +530,24 @@ const DomainSettingsEditor = (props: {
               />
             </SettingRow>
 
-            <SettingRow title="Implementation mode">
-              <Select
-                aria-label="Implementation mode"
-                className="w-[170px]"
-                data={IMPLEMENTATION_MODES}
-                allowDeselect={false}
-                value={String(options.implementationMode)}
-                onChange={(value) =>
-                  setOptions({ implementationMode: Number(value) })
-                }
-              />
-            </SettingRow>
+            {!isLibOctelium && (
+              <SettingRow title="Implementation mode">
+                <Select
+                  aria-label="Implementation mode"
+                  className="w-[170px]"
+                  data={IMPLEMENTATION_MODES}
+                  allowDeselect={false}
+                  value={String(options.implementationMode)}
+                  onChange={(value) =>
+                    setOptions({ implementationMode: Number(value) })
+                  }
+                />
+              </SettingRow>
+            )}
 
             <SettingRow
               title="MTU"
-              description="Leave it empty in order to let the daemon choose."
+              description="Leave it empty in order to let Octelium choose."
             >
               <NumberInput
                 aria-label="MTU"
@@ -556,139 +560,147 @@ const DomainSettingsEditor = (props: {
               />
             </SettingRow>
 
-            <SettingRow
-              title="Local DNS server"
-              description="Run the Octelium local DNS server on this machine."
-            >
-              <Switch
-                aria-label="Local DNS server"
-                checked={dns.enableLocalServer}
-                onChange={(event) =>
-                  setOptions({
-                    dns: { ...dns, enableLocalServer: event.currentTarget.checked },
-                  })
-                }
-              />
-            </SettingRow>
+            {!isLibOctelium && (
+              <>
+                <SettingRow
+                  title="Local DNS server"
+                  description="Run the Octelium local DNS server on this machine."
+                >
+                  <Switch
+                    aria-label="Local DNS server"
+                    checked={dns.enableLocalServer}
+                    onChange={(event) =>
+                      setOptions({
+                        dns: { ...dns, enableLocalServer: event.currentTarget.checked },
+                      })
+                    }
+                  />
+                </SettingRow>
 
-            {dns.enableLocalServer && (
-              <SettingRow title="Local DNS listen address">
-                <TextInput
-                  aria-label="Local DNS listen address"
-                  className="w-[220px]"
-                  placeholder="127.0.0.1:53"
-                  spellCheck={false}
-                  value={dns.localServerListenAddress}
-                  onChange={(event) =>
-                    setOptions({
-                      dns: {
-                        ...dns,
-                        localServerListenAddress: event.currentTarget.value,
-                      },
-                    })
-                  }
-                />
-              </SettingRow>
+                {dns.enableLocalServer && (
+                  <SettingRow title="Local DNS listen address">
+                    <TextInput
+                      aria-label="Local DNS listen address"
+                      className="w-[220px]"
+                      placeholder="127.0.0.1:53"
+                      spellCheck={false}
+                      value={dns.localServerListenAddress}
+                      onChange={(event) =>
+                        setOptions({
+                          dns: {
+                            ...dns,
+                            localServerListenAddress: event.currentTarget.value,
+                          },
+                        })
+                      }
+                    />
+                  </SettingRow>
+                )}
+              </>
             )}
           </SectionCard>
 
-          <SectionCard
-            title="Hosting"
-            description="Services and embedded servers hosted by this device"
-            icon={<Server size={14} strokeWidth={2.25} />}
-          >
-            <SettingRow
-              title="Host every Service"
-              description="Host every Service that your User is authorized to host."
-            >
-              <Switch
-                aria-label="Host every Service"
-                checked={serviceOptions.serveAll}
-                onChange={(event) =>
-                  setOptions({
-                    serviceOptions: {
-                      ...serviceOptions,
-                      serveAll: event.currentTarget.checked,
-                      serve: event.currentTarget.checked
-                        ? []
-                        : serviceOptions.serve,
-                    },
-                  })
-                }
-              />
-            </SettingRow>
+          {!isLibOctelium && (
+            <>
+              <SectionCard
+                title="Hosting"
+                description="Services and embedded servers hosted by this device"
+                icon={<Server size={14} strokeWidth={2.25} />}
+              >
+                <SettingRow
+                  title="Host every Service"
+                  description="Host every Service that your User is authorized to host."
+                >
+                  <Switch
+                    aria-label="Host every Service"
+                    checked={serviceOptions.serveAll}
+                    onChange={(event) =>
+                      setOptions({
+                        serviceOptions: {
+                          ...serviceOptions,
+                          serveAll: event.currentTarget.checked,
+                          serve: event.currentTarget.checked
+                            ? []
+                            : serviceOptions.serve,
+                        },
+                      })
+                    }
+                  />
+                </SettingRow>
 
-            {!serviceOptions.serveAll && (
-              <div className="border-b border-line-subtle py-3.5">
-                <ServedServices
+                {!serviceOptions.serveAll && (
+                  <div className="border-b border-line-subtle py-3.5">
+                    <ServedServices
+                      domain={domain}
+                      enabled={isAuthenticated(state)}
+                      items={serviceOptions.serve}
+                      onChange={(items) =>
+                        setOptions({
+                          serviceOptions: { ...serviceOptions, serve: items },
+                        })
+                      }
+                    />
+                  </div>
+                )}
+
+                <SettingRow
+                  title="Embedded SSH server"
+                  description="Serve the embedded SSH server of the Connection."
+                >
+                  <Switch
+                    aria-label="Embedded SSH server"
+                    checked={serviceOptions.enableEmbeddedSSH}
+                    onChange={(event) =>
+                      setOptions({
+                        serviceOptions: {
+                          ...serviceOptions,
+                          enableEmbeddedSSH: event.currentTarget.checked,
+                        },
+                      })
+                    }
+                  />
+                </SettingRow>
+
+                <SettingRow
+                  title="Embedded SOCKS5 server"
+                  description="Serve the embedded SOCKS5 server of the Connection."
+                >
+                  <Switch
+                    aria-label="Embedded SOCKS5 server"
+                    checked={serviceOptions.enableEmbeddedSOCKS5}
+                    onChange={(event) =>
+                      setOptions({
+                        serviceOptions: {
+                          ...serviceOptions,
+                          enableEmbeddedSOCKS5: event.currentTarget.checked,
+                        },
+                      })
+                    }
+                  />
+                </SettingRow>
+              </SectionCard>
+
+              <SectionCard
+                title="Published Services"
+                description="Map Cluster Services to listeners on this machine"
+                icon={<ArrowRightLeft size={14} strokeWidth={2.25} />}
+              >
+                <p className="mb-3 text-xs leading-5 text-muted">
+                  Privileged ports are refused for unprivileged users by the daemon.
+                </p>
+                <PublishedServices
                   domain={domain}
                   enabled={isAuthenticated(state)}
-                  items={serviceOptions.serve}
+                  items={serviceOptions.publish}
                   onChange={(items) =>
                     setOptions({
-                      serviceOptions: { ...serviceOptions, serve: items },
+                      serviceOptions: { ...serviceOptions, publish: items },
                     })
                   }
                 />
-              </div>
-            )}
-
-            <SettingRow
-              title="Embedded SSH server"
-              description="Serve the embedded SSH server of the Connection."
-            >
-              <Switch
-                aria-label="Embedded SSH server"
-                checked={serviceOptions.enableEmbeddedSSH}
-                onChange={(event) =>
-                  setOptions({
-                    serviceOptions: {
-                      ...serviceOptions,
-                      enableEmbeddedSSH: event.currentTarget.checked,
-                    },
-                  })
-                }
-              />
-            </SettingRow>
-
-            <SettingRow
-              title="Embedded SOCKS5 server"
-              description="Serve the embedded SOCKS5 server of the Connection."
-            >
-              <Switch
-                aria-label="Embedded SOCKS5 server"
-                checked={serviceOptions.enableEmbeddedSOCKS5}
-                onChange={(event) =>
-                  setOptions({
-                    serviceOptions: {
-                      ...serviceOptions,
-                      enableEmbeddedSOCKS5: event.currentTarget.checked,
-                    },
-                  })
-                }
-              />
-            </SettingRow>
-          </SectionCard>
-
-          <SectionCard
-            title="Published Services"
-            description="Map Cluster Services to listeners on this machine"
-            icon={<ArrowRightLeft size={14} strokeWidth={2.25} />}
-          >
-            <p className="mb-3 text-xs leading-5 text-muted">
-              Privileged ports are refused for unprivileged users by the daemon.
-            </p>
-            <PublishedServices
-              domain={domain}
-              enabled={isAuthenticated(state)}
-              items={serviceOptions.publish}
-              onChange={(items) =>
-                setOptions({
-                  serviceOptions: { ...serviceOptions, publish: items },
-                })
-              }
-            />
-          </SectionCard>
+              </SectionCard>
+            </>
+          )}
         </div>
       </Collapse>
 

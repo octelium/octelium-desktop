@@ -72,7 +72,7 @@ impl Credential {
 }
 
 pub struct Client {
-    address: String,
+    address: Option<String>,
     user_agent: String,
     daemon: Mutex<Option<Channel>>,
     clusters: Mutex<HashMap<String, Channel>>,
@@ -82,9 +82,11 @@ pub struct Client {
 impl Client {
     pub fn new(address: Option<String>, user_agent: impl Into<String>) -> Self {
         Self {
-            address: address
-                .filter(|itm| !itm.is_empty())
-                .unwrap_or_else(daemon::get_default_address),
+            address: Some(
+                address
+                    .filter(|itm| !itm.is_empty())
+                    .unwrap_or_else(daemon::get_default_address),
+            ),
             user_agent: user_agent.into(),
             daemon: Mutex::new(None),
             clusters: Mutex::new(HashMap::new()),
@@ -92,8 +94,18 @@ impl Client {
         }
     }
 
-    pub fn address(&self) -> &str {
-        &self.address
+    pub fn with_channel(channel: Channel, user_agent: impl Into<String>) -> Self {
+        Self {
+            address: None,
+            user_agent: user_agent.into(),
+            daemon: Mutex::new(Some(channel)),
+            clusters: Mutex::new(HashMap::new()),
+            credentials: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn address(&self) -> Option<&str> {
+        self.address.as_deref()
     }
 
     pub async fn unary(
@@ -193,7 +205,9 @@ impl Client {
     }
 
     pub async fn reset(&self) {
-        *self.daemon.lock().await = None;
+        if self.address.is_some() {
+            *self.daemon.lock().await = None;
+        }
         self.clusters.lock().await.clear();
         self.credentials.lock().await.clear();
     }
@@ -214,7 +228,11 @@ impl Client {
             return Ok(ret.clone());
         }
 
-        let ret = new_daemon_channel(&self.address, &self.user_agent)?;
+        let address = self
+            .address
+            .as_deref()
+            .ok_or_else(|| Error::unavailable("The local client is not available"))?;
+        let ret = new_daemon_channel(address, &self.user_agent)?;
         *guard = Some(ret.clone());
 
         Ok(ret)

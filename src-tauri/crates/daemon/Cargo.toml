@@ -1,0 +1,53 @@
+[package]
+name = "octelium-daemon"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+doctest = false
+
+[[bin]]
+name = "octelium-desktop-daemon"
+path = "src/main.rs"
+
+[dependencies]
+env_logger = { version = "0.11", default-features = false, features = [
+  "humantime",
+] }
+log = "0.4"
+octelium-client = { path = "../client" }
+tokio = { version = "1", features = [
+  "macros",
+  "net",
+  "process",
+  "rt-multi-thread",
+  "signal",
+  "sync",
+  "time",
+] }
+tokio-stream = { version = "0.1", features = ["net"] }
+tokio-util = "0.7"
+tonic = { version = "0.14", default-features = false, features = [
+  "router",
+  "server",
+] }
+
+[target.'cfg(unix)'.dependencies]
+nix = { version = "0.31", default-features = false, features = [
+  "hostname",
+  "user",
+] }
+
+[dev-dependencies]
+base64 = "0.22"
+bytes = "1"
+gotatun = { version = "0.11", default-features = false, features = [
+  "device",
+  "ring",
+] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+tempfile = "3"
+tonic = { version = "0.14", default-features = false, features = ["channel"] }
+tower = { version = "0.5", features = ["util"] }

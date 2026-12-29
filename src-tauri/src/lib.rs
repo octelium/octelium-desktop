@@ -1,3 +1,4 @@
+mod backend;
 mod commands;
 mod state;
 #[cfg(target_os = "linux")]
@@ -5,11 +6,11 @@ mod theme;
 mod tray;
 mod window;
 
-use octelium_grpc::Client;
 use tauri::Manager;
 use tauri_plugin_autostart::MacosLauncher;
 use tauri_plugin_window_state::StateFlags;
 
+use backend::Backend;
 use state::AppState;
 
 fn get_user_agent(version: &str) -> String {
@@ -50,9 +51,9 @@ pub fn run() {
 
             let version = app.package_info().version.to_string();
 
-            app.manage(AppState::new(Client::new(
-                std::env::var("OCTELIUM_DAEMON_SOCKET").ok(),
-                get_user_agent(&version),
+            app.manage(AppState::new(Backend::new(
+                &version,
+                &get_user_agent(&version),
             )));
 
             tray::create(app.handle())?;
@@ -75,6 +76,9 @@ pub fn run() {
             commands::get_system_theme,
             commands::set_appearance,
             commands::open_external,
+            commands::open_login_url,
+            commands::get_launch_at_login,
+            commands::set_launch_at_login,
             commands::update_tray,
             commands::notify,
             commands::show_window,

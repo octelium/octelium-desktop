@@ -1,0 +1,81 @@
+import { useDomainState } from "@/features/daemon/hooks";
+import { DomainState } from "@/gen/client/daemonv1";
+import { useAppSelector } from "@/utils/hooks";
+import { useAppInfo } from "@/utils/hooks/appInfo";
+import type { AppEngine } from "@/utils/native";
+import { MantineProvider } from "@mantine/core";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { createElement, type ReactNode } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { beforeEach, expect, test, vi } from "vitest";
+
+import Domain from "./Domain";
+
+vi.mock("@mantine/core", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@mantine/core")>()),
+  Collapse: (props: { children: ReactNode }) => props.children,
+}));
+vi.mock("react-router-dom", () => ({
+  useBeforeUnload: vi.fn(),
+  useBlocker: vi.fn(() => ({ state: "unblocked" })),
+}));
+vi.mock("@/features/daemon/hooks", () => ({ useDomainState: vi.fn() }));
+vi.mock("@/features/daemon/actions", () => ({
+  getErrorMessage: vi.fn(),
+  updateDomainSettings: vi.fn(),
+}));
+vi.mock("@/utils/hooks", () => ({ useAppSelector: vi.fn() }));
+vi.mock("@/utils/hooks/appInfo", () => ({ useAppInfo: vi.fn() }));
+vi.mock("@/utils/resources", () => ({ listAllServices: vi.fn() }));
+
+const DAEMON_SETTINGS = [
+  "Implementation mode",
+  "Local DNS server",
+  "Embedded SSH server",
+  "Embedded SOCKS5 server",
+  "Published Services",
+];
+
+const render = (engine: AppEngine) => {
+  vi.mocked(useAppInfo).mockReturnValue({
+    version: "1.2.3",
+    platform: "macos",
+    arch: "aarch64",
+    engine,
+    backend: "daemon",
+  });
+
+  return renderToStaticMarkup(
+    createElement(MantineProvider, null,
+      createElement(QueryClientProvider, { client: new QueryClient() },
+        createElement(Domain),
+      ),
+    ),
+  );
+};
+
+beforeEach(() => {
+  vi.mocked(useAppSelector).mockReturnValue("example.com");
+  vi.mocked(useDomainState).mockReturnValue(
+    DomainState.create({ domain: "example.com" }),
+  );
+});
+
+test("Domain settings show every option of the daemon", () => {
+  const markup = render("daemon");
+
+  for (const title of [...DAEMON_SETTINGS, "Auto connect", "MTU"]) {
+    expect(markup).toContain(title);
+  }
+});
+
+test("Domain settings hide the options that liboctelium does not support", () => {
+  const markup = render("liboctelium");
+
+  for (const title of DAEMON_SETTINGS) {
+    expect(markup).not.toContain(title);
+  }
+  for (const title of ["Auto connect", "Tunnel mode", "DNS", "IP mode", "MTU"]) {
+    expect(markup).toContain(title);
+  }
+});

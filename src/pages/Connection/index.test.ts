@@ -17,7 +17,7 @@ import {
   Operation_State,
 } from "@/gen/client/daemonv1";
 import { useAppSelector } from "@/utils/hooks";
-import { openExternal } from "@/utils/native";
+import { openLoginURL } from "@/utils/native";
 import { MantineProvider } from "@mantine/core";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createElement } from "react";
@@ -33,7 +33,7 @@ vi.mock("@/features/daemon/hooks", () => ({
   useSelectDomain: vi.fn(),
 }));
 vi.mock("@/utils/hooks", () => ({ useAppSelector: vi.fn() }));
-vi.mock("@/utils/native", () => ({ openExternal: vi.fn() }));
+vi.mock("@/utils/native", () => ({ openLoginURL: vi.fn() }));
 vi.mock("@/features/daemon/actions", () => ({
   authenticateBrowser: vi.fn(),
   connect: vi.fn(),
@@ -60,6 +60,7 @@ beforeEach(() => {
     lastError: { code: Error_Code.AUTHENTICATION_REQUIRED },
   }));
   vi.mocked(authenticateBrowser).mockResolvedValue(Operation.create({
+    id: "operation",
     domain: "example.com",
     state: Operation_State.WAITING_FOR_USER,
     action: {
@@ -81,7 +82,7 @@ test("Connection offers browser sign in when the daemon still reports signed in"
 
   await vi.waitFor(() => {
     expect(authenticateBrowser).toHaveBeenCalledWith("example.com");
-    expect(openExternal).toHaveBeenCalledWith("https://example.com/login");
+    expect(openLoginURL).toHaveBeenCalledWith("operation", "https://example.com/login");
   });
 });
 

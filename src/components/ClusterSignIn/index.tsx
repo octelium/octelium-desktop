@@ -18,7 +18,7 @@ import {
   normalizeDomain,
   validateDomain,
 } from "@/utils/daemon";
-import { openExternal } from "@/utils/native";
+import { openLoginURL } from "@/utils/native";
 import { Collapse, PasswordInput, TextInput } from "@mantine/core";
 import { useMutation } from "@tanstack/react-query";
 import {
@@ -70,7 +70,7 @@ const ClusterSignIn = (props: Props) => {
         operation.state === Operation_State.WAITING_FOR_USER &&
         operation.action?.type.oneofKind === "openURL"
       ) {
-        await openExternal(operation.action.type.openURL.url);
+        await openLoginURL(operation.id, operation.action.type.openURL.url);
       }
 
       return canonicalDomain;

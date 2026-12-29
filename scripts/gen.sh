@@ -42,3 +42,8 @@ export * from "./daemonv1.client";
 EOT
 
 echo "Generated the daemon API into ${OUT_DIR}/client/daemonv1"
+
+cargo run --quiet --locked --manifest-path "${ROOT}/src-tauri/Cargo.toml" --package octelium-pbgen -- \
+  "${PB_DIR}" "${ROOT}/src-tauri/crates/client/src/pb"
+
+echo "Generated the Rust APIs into ${ROOT}/src-tauri/crates/client/src/pb"

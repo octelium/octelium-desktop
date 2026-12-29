@@ -8,6 +8,9 @@ on:
       artifact_prefix:
         required: true
         type: string
+      macos_engine:
+        required: true
+        type: string
 
 jobs:
   linux:
@@ -158,6 +161,10 @@ jobs:
           require_running_daemon
           test -x "/Applications/Octelium Desktop.app/Contents/MacOS/octelium-desktop-daemon"
           test -x "/Library/Application Support/Octelium Desktop/uninstall.sh"
+          if [[ "${{ inputs.macos_engine }}" == "liboctelium" ]]; then
+            test -f "/Applications/Octelium Desktop.app/Contents/Frameworks/liboctelium.dylib"
+            sudo grep -q "Using liboctelium" /var/log/octelium-desktop-daemon.log
+          fi
           sudo installer -pkg "$package" -target /
           require_running_daemon
           sudo "/Library/Application Support/Octelium Desktop/uninstall.sh"

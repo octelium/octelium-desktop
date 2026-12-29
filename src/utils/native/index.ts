@@ -1,10 +1,16 @@
 import { invoke, isTauri } from "@tauri-apps/api/core";
 
+export type AppEngine = "liboctelium" | "daemon";
+
+export type AppBackend = "daemon" | "extension";
+
 export type AppInfo = {
   version: string;
   platform: string;
   arch: string;
-  daemonAddress: string;
+  engine: AppEngine;
+  backend: AppBackend;
+  daemonAddress?: string | null;
 };
 
 export type TrayDomain = {
@@ -29,6 +35,17 @@ export const getAppInfo = async (): Promise<AppInfo> =>
 
 export const openExternal = async (url: string): Promise<void> =>
   invoke("open_external", { url });
+
+export const openLoginURL = async (
+  operationId: string,
+  url: string,
+): Promise<void> => invoke("open_login_url", { operationId, url });
+
+export const getLaunchAtLogin = async (): Promise<boolean> =>
+  invoke<boolean>("get_launch_at_login");
+
+export const setLaunchAtLogin = async (enabled: boolean): Promise<void> =>
+  invoke("set_launch_at_login", { enabled });
 
 export const updateTray = async (summary: TraySummary): Promise<void> =>
   invoke("update_tray", { summary });

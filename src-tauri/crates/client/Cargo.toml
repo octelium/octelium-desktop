@@ -1,0 +1,60 @@
+[package]
+name = "octelium-client"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[lib]
+doctest = false
+
+[dependencies]
+async-trait = "0.1"
+base64 = "0.22"
+http = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+idna = "1"
+ipnet = "2"
+libloading = "0.9"
+log = "0.4"
+prost = "0.14"
+prost-types = "0.14"
+ring = "0.17"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = [
+  "fs",
+  "macros",
+  "net",
+  "rt-multi-thread",
+  "sync",
+  "time",
+] }
+tokio-stream = { version = "0.1", features = ["sync"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+tonic = { version = "0.14", default-features = false, features = [
+  "channel",
+  "codegen",
+  "router",
+  "server",
+  "transport",
+  "tls-ring",
+  "tls-native-roots",
+] }
+tonic-prost = "0.14"
+tower = { version = "0.5", features = ["util"] }
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+block2 = "0.6"
+core-foundation = "0.10"
+dispatch2 = "0.3"
+security-framework-sys = { version = "2", features = ["OSX_10_15"] }
+
+[dev-dependencies]
+octelium-grpc = { path = "../grpc" }
+tempfile = "3"
+tokio = { version = "1", features = ["test-util"] }

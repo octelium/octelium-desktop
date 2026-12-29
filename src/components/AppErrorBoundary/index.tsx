@@ -30,8 +30,8 @@ class AppErrorBoundary extends Component<{ children: ReactNode }, State> {
             Octelium could not display this screen
           </h1>
           <p className="mt-1 text-ui text-muted">
-            Reload the application. Your Connection is managed by the daemon and
-            remains active while the interface restarts.
+            Reload the application. Your Connection runs outside of this window
+            and remains active while the interface restarts.
           </p>
           <pre
             className="mt-4 max-h-32 overflow-auto rounded-lg border border-line bg-surface-2 p-3 font-mono text-xs whitespace-pre-wrap text-body"
