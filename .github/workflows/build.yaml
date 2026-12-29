@@ -138,11 +138,11 @@ jobs:
           if [[ "${{ matrix.os }}" == "windows" ]]; then
             curl --fail --show-error --location --retry 3 --output wireguard.zip https://download.wireguard.com/wireguard-nt/wireguard-nt-0.10.1.zip
             echo "$WIREGUARD_NT_SHA256  wireguard.zip" | sha256sum --check --strict
-            unzip -q wireguard.zip
+            "$SYSTEMROOT/System32/tar.exe" -xf wireguard.zip
             cp "wireguard-nt/bin/${{ matrix.arch }}/wireguard.dll" src-tauri/binaries/
             curl --fail --show-error --location --retry 3 --output wintun.zip https://www.wintun.net/builds/wintun-0.14.1.zip
             echo "$WINTUN_SHA256  wintun.zip" | sha256sum --check --strict
-            unzip -q wintun.zip
+            "$SYSTEMROOT/System32/tar.exe" -xf wintun.zip
             cp "wintun/bin/${{ matrix.arch }}/wintun.dll" src-tauri/binaries/
           fi
           printf '%s\n' "$OCTELIUM_COMMIT" > "src-tauri/binaries/octelium-desktop-daemon-${{ matrix.target }}.version"

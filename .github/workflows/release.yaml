@@ -139,10 +139,10 @@ jobs:
           archive="octelium-${{ matrix.os }}-${{ matrix.arch }}.${{ matrix.archive }}"
           checksum="SHA256SUMS"
           node -e 'const fs=require("fs"),c=require("crypto"),f=process.argv[1],s=process.argv[2],h=c.createHash("sha256").update(fs.readFileSync(f)).digest("hex"),line=fs.readFileSync(s,"utf8").split(/\r?\n/).find(v=>v.trim().endsWith("  "+f));if(!line||line.trim().split(/\s+/)[0]!==h)process.exit(1)' "$archive" "$checksum"
+          mkdir extracted
           if [[ "${{ matrix.archive }}" == "zip" ]]; then
-            unzip -q "$archive" -d extracted
+            "$SYSTEMROOT/System32/tar.exe" -xf "$archive" -C extracted
           else
-            mkdir extracted
             tar -xzf "$archive" -C extracted
           fi
           binary="octelium${{ matrix.os == 'windows' && '.exe' || '' }}"
