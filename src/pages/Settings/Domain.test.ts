@@ -1,5 +1,9 @@
 import { useDomainState } from "@/features/daemon/hooks";
-import { DomainState } from "@/gen/client/daemonv1";
+import {
+  ConnectionOptions,
+  ConnectionOptions_ImplementationMode,
+  DomainState,
+} from "@/gen/client/daemonv1";
 import { useAppSelector } from "@/utils/hooks";
 import { useAppInfo } from "@/utils/hooks/appInfo";
 import type { AppEngine } from "@/utils/native";
@@ -78,4 +82,27 @@ test("Domain settings hide the options that liboctelium does not support", () =>
   for (const title of ["Auto connect", "Tunnel mode", "DNS", "IP mode", "MTU"]) {
     expect(markup).toContain(title);
   }
+});
+
+test("Domain settings show the saved options that liboctelium does not support", () => {
+  const title = "Some saved settings are not supported";
+  expect(render("liboctelium")).not.toContain(title);
+
+  vi.mocked(useDomainState).mockReturnValue(
+    DomainState.create({
+      domain: "example.com",
+      settings: {
+        domain: "example.com",
+        connectionOptions: ConnectionOptions.create({
+          implementationMode: ConnectionOptions_ImplementationMode.GVISOR,
+          serviceOptions: { serveAll: true },
+        }),
+      },
+    }),
+  );
+
+  const markup = render("liboctelium");
+  expect(markup).toContain(title);
+  expect(markup).toContain("Implementation mode, Hosted Services.");
+  expect(render("daemon")).not.toContain(title);
 });

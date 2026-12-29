@@ -26,6 +26,13 @@ if ! cmp -s "${SOURCE_DIR}/src/abi.rs" "${ABI}"; then
   exit 1
 fi
 
+COMMIT="$(git -C "${SOURCE_DIR}" rev-parse HEAD)"
+PINNED="$(tr -d '[:space:]' < "${ROOT}/liboctelium.version")"
+
+if [[ "${PINNED}" =~ ^[0-9a-f]{40}$ ]] && [ "${COMMIT}" != "${PINNED}" ]; then
+  echo "Building liboctelium ${COMMIT} instead of the pinned ${PINNED}" >&2
+fi
+
 MACOSX_DEPLOYMENT_TARGET="$(sed -n 's/.*"minimumSystemVersion"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' \
   "${ROOT}/src-tauri/tauri.conf.json" | head -n 1)"
 export MACOSX_DEPLOYMENT_TARGET
@@ -61,6 +68,6 @@ else
   cp "${LIBS[0]}" "${OUT_DIR}/${NAME}"
 fi
 
-git -C "${SOURCE_DIR}" rev-parse HEAD > "${OUT_DIR}/LIBOCTELIUM_COMMIT"
+printf '%s\n' "${COMMIT}" > "${OUT_DIR}/LIBOCTELIUM_COMMIT"
 
 echo "Built liboctelium into ${OUT_DIR}/${NAME}"

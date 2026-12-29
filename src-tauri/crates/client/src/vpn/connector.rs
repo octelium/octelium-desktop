@@ -194,6 +194,10 @@ impl Connector for VpnConnector {
         true
     }
 
+    fn get_domain(&self) -> Option<String> {
+        self.get_status().domain
+    }
+
     async fn set_auto_connect(&self, domain: &str, arg: bool) -> Result<()> {
         let st = self.get_status();
         if !st.has_domain(domain) || st.is_on_demand == arg {
@@ -208,7 +212,27 @@ impl Connector for VpnConnector {
     }
 }
 
+async fn reconcile_auto_connect(client: &Client, vpn: &dyn Vpn) {
+    let st = vpn.subscribe().borrow().clone();
+
+    let can_auto_connect = st
+        .domain
+        .as_ref()
+        .is_some_and(|itm| client.can_auto_connect(itm));
+    if st.is_on_demand && !can_auto_connect {
+        if let Err(err) = vpn.set_on_demand(false).await {
+            log::warn!("Could not disable auto connect: {err}");
+        }
+    }
+
+    if !st.is_active() {
+        client.auto_connect();
+    }
+}
+
 pub async fn run_vpn_monitor(client: Client, vpn: Arc<dyn Vpn>) {
+    reconcile_auto_connect(&client, vpn.as_ref()).await;
+
     let mut rx = vpn.subscribe();
 
     loop {

@@ -1,6 +1,6 @@
 mod common;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -11,12 +11,14 @@ use octelium_client::api::daemonv1::authenticate_request::{
     Assertion, AuthenticationToken, Browser, Type as AuthenticateType,
 };
 use octelium_client::api::daemonv1::authentication_status::State as AuthState;
+use octelium_client::api::daemonv1::connection_options::L3Mode;
 use octelium_client::api::daemonv1::connection_status::State as ConnState;
 use octelium_client::api::daemonv1::error::Code as ErrorCode;
 use octelium_client::api::daemonv1::operation::State as OperationState;
 use octelium_client::api::daemonv1::{
     action, AuthenticateRequest, ConnectionOptions, DomainSettings, DomainState, Operation,
 };
+use octelium_client::api::userv1::connect_request::initialize;
 use octelium_client::api::userv1::connect_response::{AddGateway, Event, UpdateDns};
 use octelium_client::api::userv1::{Dns, Gateway};
 use octelium_client::auth::Callback;
@@ -26,8 +28,8 @@ use octelium_client::error::Result;
 use octelium_client::network::NetworkState;
 use octelium_client::spec::TunnelSpec;
 use octelium_client::tunnel::{
-    NetworkConfig, TunnelError, TunnelErrorCode, TunnelHost, TunnelRequest, TunnelResponse,
-    TunnelState,
+    NetworkConfig, PacketHandler, TunnelError, TunnelErrorCode, TunnelHost, TunnelRequest,
+    TunnelResponse, TunnelState,
 };
 use octelium_client::{Client, ClientOpts};
 use prost::Message;
@@ -511,7 +513,10 @@ async fn test_connect_requests() {
     ));
 }
 
-struct FakeHost;
+#[derive(Default)]
+struct FakeHost {
+    packets: Mutex<Vec<Vec<u8>>>,
+}
 
 #[tonic::async_trait]
 impl TunnelHost for FakeHost {
@@ -524,13 +529,25 @@ impl TunnelHost for FakeHost {
 
         Ok(())
     }
+
+    fn read_packets(&self, handler: PacketHandler) {
+        std::thread::spawn(move || handler(&[&[1, 2], &[3]]));
+    }
+
+    fn write_packets(&self, packets: &[&[u8]]) {
+        self.packets
+            .lock()
+            .unwrap()
+            .extend(packets.iter().map(|itm| itm.to_vec()));
+    }
 }
 
 #[tokio::test]
 async fn test_connect_host() {
     let env = Env::new().await;
+    let host = Arc::new(FakeHost::default());
     let c = Client::new(ClientOpts {
-        connector: env.connector(Some(Arc::new(FakeHost))),
+        connector: env.connector(Some(host.clone())),
         ..env.get_opts()
     })
     .unwrap();
@@ -565,6 +582,17 @@ async fn test_connect_host() {
         TunnelResponse::Error(err) if err.code == TunnelErrorCode::Platform
     ));
     assert_eq!(responses[2].1, TunnelResponse::ApplyNetworkConfig);
+
+    assert!(tunnel.handler.has_flow());
+    tunnel.handler.write_packets(&[&[4, 5]]);
+    assert_eq!(*host.packets.lock().unwrap(), [vec![4, 5]]);
+    tunnel.handler.read_packets();
+    let packets = wait_for(|| {
+        let ret = tunnel.packets.lock().unwrap().clone();
+        (!ret.is_empty()).then_some(ret)
+    })
+    .await;
+    assert_eq!(packets, [vec![1, 2], vec![3]]);
 }
 
 #[tokio::test]
@@ -604,6 +632,56 @@ async fn test_connect_permission_denied() {
         ErrorCode::PermissionDenied
     );
     assert!(env.tunnels.last().is_closed());
+}
+
+#[tokio::test]
+async fn test_connect_v4_only() {
+    let env = Env::new().await;
+    env.cluster.state.lock().unwrap().is_v4_only = true;
+    let c = env.authenticated_client().await;
+
+    let op = c.connect(DOMAIN, None).unwrap();
+    assert_eq!(wait_op(&c, &op).await.state(), OperationState::Succeeded);
+    {
+        let st = env.cluster.state.lock().unwrap();
+        assert_eq!(st.initializes.len(), 1);
+        assert_eq!(st.initializes[0].l3_mode(), initialize::L3Mode::V4);
+    }
+    let op = c.disconnect(DOMAIN).unwrap();
+    wait_op(&c, &op).await;
+
+    let op = c
+        .connect(
+            DOMAIN,
+            Some(ConnectionOptions {
+                l3_mode: L3Mode::V6 as i32,
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    assert_eq!(wait_op(&c, &op).await.state(), OperationState::Failed);
+    assert_eq!(conn_state(&c), ConnState::Disconnected);
+}
+
+#[tokio::test]
+async fn test_drop() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = Client::new(ClientOpts {
+        db: Db::open(dir.path(), &[1; 32]).unwrap(),
+        device: get_device(),
+        channels: Arc::new(|_| unreachable!()),
+        callback: Callback::App,
+        connector: Arc::new(TunnelConnector {
+            tunnels: FakeTunnels::new(true),
+            host: None,
+        }),
+    })
+    .unwrap();
+    let mut rx = c.subscribe();
+    rx.borrow_and_update();
+
+    drop(c);
+    assert!(rx.changed().await.is_err());
 }
 
 #[tokio::test]
@@ -650,13 +728,17 @@ async fn test_tunnel_status() {
 
     let get_error = || TunnelError::new(TunnelErrorCode::Transport, "The Gateway is unreachable");
 
-    tunnel.set_status(TunnelState::Connecting, Some(get_error()));
+    tunnel.set_status_revision(TunnelState::Connecting, Some(get_error()), 0);
     wait_for(|| get_domain(&c).last_error).await;
     assert_eq!(conn_state(&c), ConnState::Connecting);
     assert_eq!(
         c.get_operation(&op.id).unwrap().state(),
         OperationState::Running
     );
+
+    tunnel.set_status_revision(TunnelState::Connected, None, 0);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(conn_state(&c), ConnState::Connecting);
 
     tunnel.set_status(TunnelState::Connected, None);
     assert_eq!(wait_op(&c, &op).await.state(), OperationState::Succeeded);
@@ -668,6 +750,23 @@ async fn test_tunnel_status() {
 
     tunnel.set_status(TunnelState::Connected, None);
     wait_conn(&c, ConnState::Connected).await;
+
+    let get_dns = || get_domain(&c).connection.unwrap().dns.unwrap().servers;
+    for server in ["100.64.0.53", "100.64.0.54"] {
+        env.cluster.send(Event::UpdateDns(UpdateDns {
+            dns: Some(Dns {
+                servers: vec![server.to_string()],
+            }),
+        }));
+    }
+    wait_for(|| (tunnel.configs.lock().unwrap().len() == 3).then_some(())).await;
+    tunnel.set_status_revision(TunnelState::Connected, Some(get_error()), 1);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(conn_state(&c), ConnState::Connected);
+    assert!(get_dns().is_empty());
+
+    tunnel.set_status_revision(TunnelState::Connected, None, 3);
+    wait_for(|| (get_dns() == ["100.64.0.54"]).then_some(())).await;
 
     let op = c.disconnect(DOMAIN).unwrap();
     wait_op(&c, &op).await;

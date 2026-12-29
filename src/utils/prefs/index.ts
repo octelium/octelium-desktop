@@ -12,6 +12,7 @@ export type Prefs = {
   closeToTray: boolean;
   notifications: boolean;
   itemsPerPage: number;
+  dataDisclosure: number;
 };
 
 const STORE_FILE = "prefs.json";
@@ -25,6 +26,7 @@ export const defaultPrefs: Prefs = {
   closeToTray: false,
   notifications: false,
   itemsPerPage: 10,
+  dataDisclosure: 0,
 };
 
 export const normalizePrefs = (arg?: Partial<Prefs> | null): Prefs => {
@@ -43,6 +45,10 @@ export const normalizePrefs = (arg?: Partial<Prefs> | null): Prefs => {
 
   if (![10, 25, 50, 100].includes(ret.itemsPerPage)) {
     ret.itemsPerPage = defaultPrefs.itemsPerPage;
+  }
+
+  if (!Number.isInteger(ret.dataDisclosure)) {
+    ret.dataDisclosure = defaultPrefs.dataDisclosure;
   }
 
   for (const key of [

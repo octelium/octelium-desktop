@@ -1,13 +1,15 @@
 use std::ffi::{c_char, c_int};
+use std::ptr::NonNull;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use async_trait::async_trait;
 use block2::{DynBlock, RcBlock};
-use objc2::rc::{Allocated, Retained};
+use objc2::rc::{autoreleasepool, Allocated, Retained};
 use objc2::runtime::{AnyObject, NSObject};
 use objc2::{define_class, msg_send, AnyThread, ClassType, DefinedClass, Message as _};
 use objc2_foundation::{
-    ns_string, NSData, NSDictionary, NSError, NSLocalizedDescriptionKey, NSString,
+    ns_string, NSArray, NSData, NSDictionary, NSError, NSLocalizedDescriptionKey, NSNumber,
+    NSString,
 };
 use objc2_network_extension::{
     NEPacketTunnelProvider, NEProvider, NEProviderStopReason, NETunnelProvider,
@@ -24,14 +26,14 @@ use octelium_client::network::run_network_monitor;
 use octelium_client::secret::{get_installation_id, get_state_key};
 use octelium_client::session::DeviceInfo;
 use octelium_client::spec::TunnelSpec;
-use octelium_client::tunnel::TunnelHost;
+use octelium_client::tunnel::{PacketHandler, TunnelHost};
 use octelium_client::vpn::{
     handle_message, run_tunnel, Provider, VpnError, VpnErrorCode, CONNECTION_OPTIONS_KEY,
     DOMAIN_KEY, VPN_ERROR_DOMAIN,
 };
 use octelium_client::{Client, ClientOpts};
 use prost::Message as _;
-use tokio::runtime::Runtime;
+use tokio::runtime::{Builder, Runtime};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
@@ -42,6 +44,11 @@ use crate::{app, get_error_message, notify};
 extern "C" {
     fn NSExtensionMain(argc: c_int, argv: *const *const c_char) -> c_int;
 }
+
+const WORKER_THREADS: usize = 2;
+
+const AF_INET: i32 = 2;
+const AF_INET6: i32 = 30;
 
 type StartHandler = RcBlock<dyn Fn(*mut NSError)>;
 
@@ -59,6 +66,13 @@ struct Active {
     client: Arc<Mutex<Option<Client>>>,
     cancel: CancellationToken,
     done: CancellationToken,
+}
+
+impl Active {
+    fn stop(&self) -> CancellationToken {
+        self.cancel.cancel();
+        self.done.clone()
+    }
 }
 
 define_class!(
@@ -87,16 +101,15 @@ define_class!(
         fn stop_tunnel(&self, reason: NEProviderStopReason, handler: &DynBlock<dyn Fn()>) {
             log::info!("Stopping the tunnel: {}", reason.0);
 
-            let Some(active) = self.ivars().active.lock().unwrap().take() else {
+            let done = self.ivars().active.lock().unwrap().as_ref().map(Active::stop);
+            let Some(done) = done else {
                 handler.call(());
                 return;
             };
 
-            active.cancel.cancel();
-
             let handler = Shared(handler.copy());
             get_runtime().spawn(async move {
-                active.done.cancelled().await;
+                done.cancelled().await;
                 let handler = handler;
                 handler.0.call(());
             });
@@ -177,10 +190,15 @@ impl PacketTunnelProvider {
         let cur = active.client.clone();
         let cancel = active.cancel.clone();
         let done = active.done.clone().drop_guard();
-        *self.ivars().active.lock().unwrap() = Some(active);
+        let previous = self.ivars().active.lock().unwrap().replace(active);
+        let previous = previous.as_ref().map(Active::stop);
 
         get_runtime().spawn(async move {
             let _done = done;
+
+            if let Some(previous) = previous {
+                previous.cancelled().await;
+            }
 
             let client = match new_client(provider.clone()) {
                 Ok(ret) => ret,
@@ -233,7 +251,7 @@ impl Provider for TunnelProvider {
             return;
         };
 
-        match ret {
+        autoreleasepool(|_| match ret {
             Ok(()) => {
                 log::info!("The tunnel is established");
                 handler.0.call((std::ptr::null_mut(),));
@@ -243,7 +261,7 @@ impl Provider for TunnelProvider {
                 let err = get_ns_error(&err);
                 handler.0.call((Retained::as_ptr(&err).cast_mut(),));
             }
-        }
+        });
     }
 
     fn on_status(&self) {
@@ -251,15 +269,15 @@ impl Provider for TunnelProvider {
     }
 
     fn set_reasserting(&self, arg: bool) {
-        unsafe { self.provider.0.setReasserting(arg) };
+        autoreleasepool(|_| unsafe { self.provider.0.setReasserting(arg) });
     }
 
     fn cancel(&self, err: VpnError) {
-        unsafe {
+        autoreleasepool(|_| unsafe {
             self.provider
                 .0
                 .cancelTunnelWithError(Some(&get_ns_error(&err)))
-        };
+        });
     }
 }
 
@@ -268,7 +286,7 @@ impl TunnelHost for TunnelProvider {
     async fn apply(&self, _domain: &str, spec: &TunnelSpec) -> Result<()> {
         let (tx, rx) = oneshot::channel();
 
-        {
+        autoreleasepool(|_| {
             let tx = std::cell::Cell::new(Some(tx));
             let handler = RcBlock::new(move |err: *mut NSError| {
                 let ret = match unsafe { err.as_ref() } {
@@ -289,11 +307,76 @@ impl TunnelHost for TunnelProvider {
                     .0
                     .setTunnelNetworkSettings_completionHandler(Some(&settings), Some(&handler));
             }
-        }
+        });
 
         rx.await
             .map_err(|_| Error::internal("The packet tunnel provider did not respond"))?
     }
+
+    fn read_packets(&self, handler: PacketHandler) {
+        autoreleasepool(|_| {
+            let handler = std::cell::Cell::new(Some(handler));
+            let handler = RcBlock::new(
+                move |packets: NonNull<NSArray<NSData>>, _: NonNull<NSArray<NSNumber>>| {
+                    let Some(handler) = handler.take() else {
+                        return;
+                    };
+
+                    autoreleasepool(|_| {
+                        let packets = unsafe { packets.as_ref() }.to_vec();
+                        handler(&get_slices(&packets));
+                    });
+                },
+            );
+
+            unsafe {
+                self.provider
+                    .0
+                    .packetFlow()
+                    .readPacketsWithCompletionHandler(&handler);
+            }
+        });
+    }
+
+    fn write_packets(&self, packets: &[&[u8]]) {
+        autoreleasepool(|_| {
+            let (packets, protocols) = get_flow_packets(packets);
+
+            let is_written = unsafe {
+                self.provider
+                    .0
+                    .packetFlow()
+                    .writePackets_withProtocols(&packets, &protocols)
+            };
+            if !is_written {
+                log::debug!("Could not write the packets to the packet flow");
+            }
+        });
+    }
+}
+
+fn get_slices(arg: &[Retained<NSData>]) -> Vec<&[u8]> {
+    arg.iter()
+        .map(|itm| unsafe { itm.as_bytes_unchecked() })
+        .collect()
+}
+
+fn get_flow_packets(arg: &[&[u8]]) -> (Retained<NSArray<NSData>>, Retained<NSArray<NSNumber>>) {
+    let packets: Vec<_> = arg.iter().map(|itm| NSData::with_bytes(itm)).collect();
+    let protocols: Vec<_> = arg
+        .iter()
+        .map(|itm| {
+            NSNumber::new_i32(match itm.first().map(|itm| itm >> 4) {
+                Some(6) => AF_INET6,
+                _ => AF_INET,
+            })
+        })
+        .collect();
+
+    (
+        NSArray::from_retained_slice(&packets),
+        NSArray::from_retained_slice(&protocols),
+    )
 }
 
 fn new_client(host: Arc<dyn TunnelHost>) -> std::result::Result<Client, VpnError> {
@@ -436,7 +519,13 @@ fn get_ns_error(err: &VpnError) -> Retained<NSError> {
 fn get_runtime() -> &'static Runtime {
     static RUNTIME: OnceLock<Runtime> = OnceLock::new();
 
-    RUNTIME.get_or_init(|| Runtime::new().expect("Could not create the runtime"))
+    RUNTIME.get_or_init(|| {
+        Builder::new_multi_thread()
+            .worker_threads(WORKER_THREADS)
+            .enable_all()
+            .build()
+            .expect("Could not create the runtime")
+    })
 }
 
 struct Logger;
@@ -498,6 +587,24 @@ mod tests {
         assert_eq!(
             get_error_message(&ret),
             "Timed out waiting for the Connection"
+        );
+    }
+
+    #[test]
+    fn test_get_flow_packets() {
+        let (packets, protocols) = get_flow_packets(&[&[0x45, 1], &[0x60, 2, 3], &[]]);
+
+        assert_eq!(
+            get_slices(&packets.to_vec()),
+            [&[0x45, 1][..], &[0x60, 2, 3], &[]]
+        );
+        assert_eq!(
+            protocols
+                .to_vec()
+                .iter()
+                .map(|itm| itm.as_i32())
+                .collect::<Vec<_>>(),
+            [AF_INET, AF_INET6, AF_INET]
         );
     }
 

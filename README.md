@@ -57,6 +57,23 @@ sudo "src-tauri/target/release/bundle/macos/Octelium Desktop.app/Contents/MacOS/
 
 Use `npm run sidecar -- --engine daemon`, `--features daemon` and `src-tauri/tauri.bundle.conf.json` in order to bundle `octelium daemon` instead.
 
+### Update liboctelium
+
+CI and the releases build the liboctelium commit of `liboctelium.version`. Pin the commit of the local liboctelium repository once it is pushed and copy its C ABI:
+
+```bash
+./scripts/update-liboctelium.sh
+```
+
+### macOS products
+
+| Product | Connections | State |
+| --- | --- | --- |
+| Installer package | `octelium-desktop-daemon`, a privileged LaunchDaemon | A file store of the daemon |
+| App Store application | A sandboxed network extension | The App Group container and the Keychain |
+
+Both have the same bundle ID and they do not share their state. Uninstall the package with `sudo "/Library/Application Support/Octelium Desktop/uninstall.sh"` before you install the App Store application, then sign in again. The App Store application never uses the daemon: it reports an error if its network extension is missing.
+
 ### Build for the App Store
 
 The App Store application is sandboxed. It has no daemon: its Connections run in a packet tunnel network extension, its credentials are encrypted with a key that is stored in the Keychain and its sign in uses the system authentication session.

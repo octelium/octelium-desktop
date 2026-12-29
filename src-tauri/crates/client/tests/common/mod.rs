@@ -1,12 +1,14 @@
 #![allow(dead_code)]
 
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use octelium_client::api::authv1::main_service_server::{
     MainService as AuthService, MainServiceServer as AuthServer,
 };
+use octelium_client::api::userv1::connect_request::initialize::L3Mode;
 use octelium_client::api::userv1::connect_response::{Disconnect, Event};
 use octelium_client::api::userv1::get_status_response::user;
 use octelium_client::api::userv1::get_status_response::User;
@@ -43,6 +45,7 @@ pub struct ClusterState {
     pub expires_in: i64,
     pub needs_legacy_register: bool,
     pub connect_err: Option<Code>,
+    pub is_v4_only: bool,
     pub refresh_err: Option<Code>,
     pub rejected_token: Option<String>,
     pub refresh_gate: Option<Arc<Semaphore>>,
@@ -301,6 +304,12 @@ impl UserService for Cluster {
             return Err(Status::invalid_argument("Invalid initialize request"));
         };
 
+        if init.l3_mode() != L3Mode::V4 && self.state.lock().unwrap().is_v4_only {
+            return Err(Status::invalid_argument(
+                "The Cluster does not support v6 only networking",
+            ));
+        }
+
         let (tx, rx) = mpsc::unbounded_channel();
 
         let mut st = self.state.lock().unwrap();
@@ -328,13 +337,28 @@ pub struct FakeTunnel {
     pub config_err: Mutex<Option<TunnelError>>,
     pub networks: Mutex<Vec<NetworkState>>,
     pub responses: Mutex<Vec<(u64, TunnelResponse)>>,
+    pub packets: Mutex<Vec<Vec<u8>>>,
+    pub revision: AtomicU64,
     pub is_closed: Mutex<bool>,
     needs_connected: bool,
 }
 
 impl FakeTunnel {
     pub fn set_status(&self, state: TunnelState, error: Option<TunnelError>) {
-        self.handler.on_status(TunnelStatus { state, error });
+        self.set_status_revision(state, error, self.revision.load(Ordering::SeqCst));
+    }
+
+    pub fn set_status_revision(
+        &self,
+        state: TunnelState,
+        error: Option<TunnelError>,
+        revision: u64,
+    ) {
+        self.handler.on_status(TunnelStatus {
+            state,
+            error,
+            revision,
+        });
     }
 
     pub fn request(&self, request_id: u64, request: TunnelRequest) {
@@ -347,18 +371,20 @@ impl FakeTunnel {
 }
 
 impl Tunnel for FakeTunnel {
-    fn set_config(&self, config: &TunnelConfig) -> std::result::Result<(), TunnelError> {
+    fn set_config(&self, config: &TunnelConfig) -> std::result::Result<u64, TunnelError> {
         self.configs.lock().unwrap().push(config.clone());
         if let Some(err) = self.config_err.lock().unwrap().clone() {
             return Err(err);
         }
+
+        let revision = self.revision.fetch_add(1, Ordering::SeqCst) + 1;
 
         if self.needs_connected {
             self.set_status(TunnelState::Connecting, None);
             self.set_status(TunnelState::Connected, None);
         }
 
-        Ok(())
+        Ok(revision)
     }
 
     fn set_network_state(&self, state: &NetworkState) {
@@ -367,6 +393,13 @@ impl Tunnel for FakeTunnel {
 
     fn complete(&self, request_id: u64, response: TunnelResponse) {
         self.responses.lock().unwrap().push((request_id, response));
+    }
+
+    fn send_packets(&self, packets: &[&[u8]]) {
+        self.packets
+            .lock()
+            .unwrap()
+            .extend(packets.iter().map(|itm| itm.to_vec()));
     }
 
     fn close(&self) {
@@ -405,6 +438,8 @@ impl TunnelFactory for FakeTunnels {
             config_err: Mutex::default(),
             networks: Mutex::default(),
             responses: Mutex::default(),
+            packets: Mutex::default(),
+            revision: AtomicU64::default(),
             is_closed: Mutex::default(),
             needs_connected: self.needs_connected,
         });

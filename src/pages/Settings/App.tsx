@@ -13,6 +13,7 @@ import {
   setLaunchAtLogin as saveLaunchAtLogin,
 } from "@/utils/native";
 import type { Prefs, ThemeMode } from "@/utils/prefs";
+import { PRIVACY_POLICY_URL } from "@/utils/privacy";
 import {
   currentAppVersion,
   getLatestAppVersion,
@@ -288,6 +289,19 @@ const AppSettings = () => {
               <span className="font-mono text-xs font-medium text-strong" data-selectable>
                 {currentAppVersion ?? "Development build"}
               </span>
+            </SettingRow>
+
+            <SettingRow
+              title="Privacy Policy"
+              description="Your data is only sent to the Clusters that you sign in to."
+            >
+              <ExternalLink
+                href={PRIVACY_POLICY_URL}
+                className="inline-flex items-center gap-1 rounded-md text-xs font-medium text-strong hover:underline"
+              >
+                Open
+                <ArrowUpRight size={12} aria-hidden />
+              </ExternalLink>
             </SettingRow>
 
             {latestVersionQuery.data && (

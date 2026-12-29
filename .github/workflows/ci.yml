@@ -85,10 +85,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - id: liboctelium
+        shell: bash
+        run: echo "ref=$(tr -d '[:space:]' < liboctelium.version)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: octelium/liboctelium
-          ref: main
+          ref: ${{ steps.liboctelium.outputs.ref }}
           path: liboctelium-source
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
@@ -132,10 +135,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - id: liboctelium
+        shell: bash
+        run: echo "ref=$(tr -d '[:space:]' < liboctelium.version)" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: octelium/liboctelium
-          ref: main
+          ref: ${{ steps.liboctelium.outputs.ref }}
           path: liboctelium-source
           persist-credentials: false
       - uses: actions/setup-node@v6

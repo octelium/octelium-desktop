@@ -57,6 +57,10 @@ impl Config {
     }
 }
 
+pub fn has_tunnel_bundle_id() -> bool {
+    get_info_string(TUNNEL_BUNDLE_ID_KEY).is_ok()
+}
+
 pub fn has_tunnel_extension() -> bool {
     NSBundle::mainBundle()
         .builtInPlugInsPath()
@@ -83,6 +87,7 @@ mod tests {
     #[test]
     fn test_config() {
         assert!(Config::load().is_err());
+        assert!(!has_tunnel_bundle_id());
         assert!(!has_tunnel_extension());
 
         let cfg = Config {

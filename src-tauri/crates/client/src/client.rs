@@ -193,11 +193,15 @@ impl Client {
 
         ret.update(|_| ());
 
-        let c = ret.clone();
+        let inner = Arc::downgrade(&ret.inner);
         ret.spawn(async move {
             loop {
                 tokio::time::sleep(RECONCILE_INTERVAL).await;
-                c.reconcile();
+
+                match inner.upgrade() {
+                    Some(inner) => Client { inner }.reconcile(),
+                    None => return,
+                }
             }
         });
 
@@ -558,7 +562,7 @@ impl Client {
     }
 
     pub fn auto_connect(&self) {
-        let domains: Vec<String> = self
+        let mut domains: Vec<String> = self
             .lock()
             .domains
             .values()
@@ -566,15 +570,21 @@ impl Client {
             .map(|itm| itm.domain.clone())
             .collect();
 
-        let max = if self.inner.connector.is_remote() {
-            1
-        } else {
-            domains.len()
-        };
+        if self.inner.connector.is_remote() {
+            let current = self.inner.connector.get_domain();
+            domains.sort_by_key(|itm| Some(itm) != current.as_ref());
+            domains.truncate(1);
+        }
 
-        for itm in domains.iter().take(max) {
+        for itm in &domains {
             self.auto_connect_domain(itm);
         }
+    }
+
+    pub(crate) fn can_auto_connect(&self, domain: &str) -> bool {
+        self.lock().domains.get(domain).is_some_and(|itm| {
+            itm.get_settings().auto_connect && itm.auth_state == AuthState::Authenticated
+        })
     }
 
     fn auto_connect_domain(&self, domain: &str) {
@@ -855,6 +865,10 @@ impl Client {
     fn finish_teardown(&self, domain: &str, id: &str, typ: OperationType, ret: Result<()>) {
         let itm = self.get_stored_domain(domain);
         let err = ret.err().map(|err| get_error(&err, ErrorCode::Internal));
+
+        if typ == OperationType::Delete && err.is_none() {
+            self.cluster().remove(domain);
+        }
 
         self.update(|st| {
             if typ == OperationType::Delete && err.is_none() {

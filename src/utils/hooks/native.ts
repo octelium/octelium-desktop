@@ -14,7 +14,10 @@ import { isPermissionGranted } from "@tauri-apps/plugin-notification";
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
-export const useNativeIntegration = (onSignOut: (domain: string) => void) => {
+export const useNativeIntegration = (
+  onSignOut: (domain: string) => void,
+  needsDataDisclosure: boolean,
+) => {
   const navigate = useNavigate();
   const selectDomain = useSelectDomain();
   const [trayError, setTrayError] = useState<string | undefined>(undefined);
@@ -124,6 +127,7 @@ export const useNativeIntegration = (onSignOut: (domain: string) => void) => {
     const unlisten = listen<TrayAction>("tray-action", (ev) => {
       setTrayError(undefined);
       void handleTrayAction(ev.payload, {
+        needsDataDisclosure,
         selected: selectedRef.current,
         selectDomain,
         navigate,
@@ -134,7 +138,7 @@ export const useNativeIntegration = (onSignOut: (domain: string) => void) => {
     return () => {
       void unlisten.then((fn) => fn());
     };
-  }, [navigate, onSignOut, selectDomain]);
+  }, [navigate, needsDataDisclosure, onSignOut, selectDomain]);
 
   useEffect(() => {
     if (!status) {

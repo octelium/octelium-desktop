@@ -662,6 +662,82 @@ async fn test_vpn_logout_auto_connect() {
 }
 
 #[tokio::test]
+async fn test_vpn_launch_auto_connect() {
+    let env = Env::new(true).await;
+    let c = env.authenticated_client().await;
+    let set_auto_connect = |c: &Client, domain: &str, arg: bool| {
+        let c = c.clone();
+        let domain = domain.to_string();
+        async move {
+            c.update_domain_settings(
+                &domain,
+                Some(DomainSettings {
+                    auto_connect: arg,
+                    ..Default::default()
+                }),
+            )
+            .await
+            .unwrap()
+        }
+    };
+    let launch = || {
+        let c = env.client();
+        tokio::spawn(run_vpn_monitor(
+            c.clone(),
+            Arc::new(SharedVpn(env.vpn.clone())),
+        ));
+        c
+    };
+
+    set_auto_connect(&c, DOMAIN, true).await;
+    wait_conn(&c, ConnState::Connected).await;
+
+    let op = c.disconnect(DOMAIN).unwrap();
+    assert_eq!(wait_op(&c, &op).await.state(), OperationState::Succeeded);
+    assert!(!env.is_active() && !env.is_on_demand());
+    assert!(get_domain(&c).settings.unwrap().auto_connect);
+    c.close().await;
+
+    let c = launch();
+    wait_conn(&c, ConnState::Connected).await;
+    assert!(env.is_on_demand());
+    assert_eq!(env.vpn.starts.lock().unwrap().len(), 2);
+
+    let op = c.disconnect(DOMAIN).unwrap();
+    wait_op(&c, &op).await;
+    authenticate(&c, "example.org").await;
+    set_auto_connect(&c, "example.org", true).await;
+    wait_for(|| {
+        let st = env.vpn.status.borrow();
+        (st.has_domain("example.org") && st.state == VpnState::Connected).then_some(())
+    })
+    .await;
+    let op = c.disconnect("example.org").unwrap();
+    wait_op(&c, &op).await;
+    c.close().await;
+
+    let c = launch();
+    wait_for(|| {
+        let st = env.vpn.status.borrow();
+        (st.has_domain("example.org") && st.state == VpnState::Connected).then_some(())
+    })
+    .await;
+
+    wait_for(|| c.disconnect("example.org").ok()).await;
+    wait_for(|| (!env.is_active()).then_some(())).await;
+    for domain in [DOMAIN, "example.org"] {
+        let op = wait_for(|| c.logout(domain).ok()).await;
+        wait_op(&c, &op).await;
+    }
+    c.close().await;
+    env.vpn.status.send_modify(|itm| itm.is_on_demand = true);
+
+    launch();
+    wait_for(|| (!env.is_on_demand()).then_some(())).await;
+    assert!(!env.is_active());
+}
+
+#[tokio::test]
 async fn test_vpn_monitor() {
     let env = Env::new(true).await;
     let c = env.authenticated_client().await;

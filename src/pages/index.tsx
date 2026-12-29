@@ -1,4 +1,5 @@
 import DaemonUnavailable from "@/components/DaemonUnavailable";
+import DataDisclosure from "@/components/DataDisclosure";
 import Notice from "@/components/Notice";
 import OperationBanner from "@/components/OperationBanner";
 import Sidebar from "@/components/Sidebar";
@@ -12,7 +13,9 @@ import {
 } from "@/features/daemon/hooks";
 import { getActiveOperation } from "@/utils/daemon";
 import { useAppSelector } from "@/utils/hooks";
+import { useAppInfo } from "@/utils/hooks/appInfo";
 import { useNativeIntegration } from "@/utils/hooks/native";
+import { needsDataDisclosure } from "@/utils/privacy";
 import { AlertTriangle } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { Outlet, useLocation } from "react-router-dom";
@@ -33,11 +36,27 @@ const Root = () => {
   useDaemonWatch();
   useSelectedDomain();
   useSessionCacheLifecycle();
-  const { trayError } = useNativeIntegration(setSignOutDomain);
+  const needsDisclosure = needsDataDisclosure(
+    useAppInfo(),
+    useAppSelector((state) => state.prefs.prefs),
+  );
+  const { trayError } = useNativeIntegration(setSignOutDomain, needsDisclosure);
 
   useEffect(() => {
     mainRef.current?.scrollTo({ top: 0 });
   }, [location.pathname]);
+
+  if (needsDisclosure) {
+    return (
+      <div className="flex h-full w-full flex-col bg-app text-strong">
+        <title>Octelium</title>
+        <div data-tauri-drag-region="deep" className="h-[60px] flex-none" />
+        <main className="flex min-h-0 flex-1 overflow-y-auto overscroll-contain">
+          <DataDisclosure />
+        </main>
+      </div>
+    );
+  }
 
   return (
     <div className="flex h-full w-full flex-col bg-app text-strong">

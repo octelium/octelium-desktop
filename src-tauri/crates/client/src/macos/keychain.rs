@@ -4,14 +4,14 @@ use core_foundation::data::CFData;
 use core_foundation::dictionary::CFDictionary;
 use core_foundation::string::{CFString, CFStringRef};
 use security_framework_sys::access_control::kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly;
-use security_framework_sys::base::{errSecItemNotFound, errSecSuccess, SecCopyErrorMessageString};
+use security_framework_sys::base::{
+    errSecDuplicateItem, errSecItemNotFound, errSecSuccess, SecCopyErrorMessageString,
+};
 use security_framework_sys::item::{
     kSecAttrAccessGroup, kSecAttrAccount, kSecAttrService, kSecClass, kSecClassGenericPassword,
     kSecMatchLimit, kSecReturnData, kSecUseDataProtectionKeychain, kSecValueData,
 };
-use security_framework_sys::keychain_item::{
-    SecItemAdd, SecItemCopyMatching, SecItemDelete, SecItemUpdate,
-};
+use security_framework_sys::keychain_item::{SecItemAdd, SecItemCopyMatching, SecItemDelete};
 
 use crate::error::{Error, Result};
 use crate::secret::SecretStore;
@@ -92,33 +92,23 @@ impl SecretStore for KeychainSecretStore {
             .ok_or_else(|| Error::internal("Invalid Keychain item"))
     }
 
-    fn set(&self, account: &str, data: &[u8]) -> Result<()> {
+    fn add(&self, account: &str, data: &[u8]) -> Result<bool> {
         let mut query = self.get_query(account);
-        let attrs = unsafe {
-            vec![
-                (
-                    get_str(kSecValueData),
-                    CFData::from_buffer(data).as_CFType(),
-                ),
-                (
-                    get_str(kSecAttrAccessible),
-                    get_str(kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly).as_CFType(),
-                ),
-            ]
-        };
+        query.push((
+            get_str(unsafe { kSecValueData }),
+            CFData::from_buffer(data).as_CFType(),
+        ));
+        query.push((
+            get_str(unsafe { kSecAttrAccessible }),
+            get_str(unsafe { kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly }).as_CFType(),
+        ));
 
-        let status = unsafe {
-            SecItemUpdate(
-                get_dict(&query).as_concrete_TypeRef(),
-                get_dict(&attrs).as_concrete_TypeRef(),
-            )
-        };
-        if status != errSecItemNotFound {
-            return check(status);
+        let query = get_dict(&query);
+
+        match unsafe { SecItemAdd(query.as_concrete_TypeRef(), std::ptr::null_mut()) } {
+            status if status == errSecDuplicateItem => Ok(false),
+            status => check(status).map(|_| true),
         }
-
-        query.extend(attrs);
-        check(unsafe { SecItemAdd(get_dict(&query).as_concrete_TypeRef(), std::ptr::null_mut()) })
     }
 
     fn delete(&self, account: &str) -> Result<()> {
@@ -186,6 +176,6 @@ mod tests {
             access_group: Some("com.octelium.desktop.tests".to_string()),
         };
 
-        assert!(store.set("test", b"value").is_err());
+        assert!(store.add("test", b"value").is_err());
     }
 }

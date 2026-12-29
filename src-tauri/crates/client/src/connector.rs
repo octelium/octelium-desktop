@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -8,8 +9,9 @@ use tokio_stream::wrappers::UnboundedReceiverStream;
 use tokio_util::task::AbortOnDropHandle;
 use tonic::{Code, Streaming};
 
+use crate::api::daemonv1::connection_options::L3Mode;
 use crate::api::daemonv1::{ConnectionOptions, ConnectionStatus};
-use crate::api::userv1::connect_request::{KeepAlive, Type as ConnectRequestType};
+use crate::api::userv1::connect_request::{initialize, KeepAlive, Type as ConnectRequestType};
 use crate::api::userv1::connect_response::Event;
 use crate::api::userv1::{ConnectRequest, ConnectResponse, ConnectionState};
 use crate::client::Client;
@@ -60,6 +62,10 @@ pub trait Connector: Send + Sync {
         false
     }
 
+    fn get_domain(&self) -> Option<String> {
+        None
+    }
+
     async fn set_auto_connect(&self, _domain: &str, _arg: bool) -> Result<()> {
         Ok(())
     }
@@ -77,9 +83,10 @@ pub struct TunnelConnector {
 #[async_trait]
 impl Connector for TunnelConnector {
     async fn connect(&self, conn: &Connect) -> Result<()> {
-        let runner = Runner {
+        let mut runner = Runner {
             conn,
             opts: get_connect_options(&conn.opts)?,
+            has_fallback: conn.opts.l3_mode() == L3Mode::Unspecified,
         };
 
         conn.notify(ConnectEvent::Connecting(None));
@@ -145,10 +152,11 @@ impl AccessToken {
 struct Runner<'a> {
     conn: &'a Connect,
     opts: ConnectOptions,
+    has_fallback: bool,
 }
 
 impl Runner<'_> {
-    async fn run(&self, tunnel: &Arc<dyn Tunnel>, handler: &Handler) -> Result<()> {
+    async fn run(&mut self, tunnel: &Arc<dyn Tunnel>, handler: &Handler) -> Result<()> {
         let _network_task = {
             let mut rx = self.conn.client.network().subscribe();
             let tunnel = tunnel.clone();
@@ -174,6 +182,10 @@ impl Runner<'_> {
                 .try_connect(tunnel.as_ref(), handler, is_connected, &mut token)
                 .await
                 .unwrap_or_else(Attempt::from);
+
+            if self.set_fallback(ret.err.as_ref()) {
+                continue;
+            }
 
             if !ret.needs_reconnect {
                 return ret.err.map_or(Ok(()), Err);
@@ -213,6 +225,21 @@ impl Runner<'_> {
         }
     }
 
+    fn set_fallback(&mut self, err: Option<&Error>) -> bool {
+        if err.and_then(Error::code) != Some(Code::InvalidArgument) {
+            return false;
+        }
+
+        if !std::mem::take(&mut self.has_fallback) {
+            return false;
+        }
+
+        log::debug!("Falling back to IPv4 for {}", self.conn.domain);
+        self.opts.l3_mode = initialize::L3Mode::V4;
+
+        true
+    }
+
     async fn try_connect(
         &self,
         tunnel: &dyn Tunnel,
@@ -247,7 +274,9 @@ impl Runner<'_> {
                     )
                 })??;
 
-        tunnel.set_config(&self.get_tunnel_config(&state))?;
+        let revision = tunnel.set_config(&self.get_tunnel_config(&state))?;
+        let mut pending = VecDeque::from([(revision, state.clone())]);
+        let mut applied = None;
 
         let mut status_rx = handler.status.subscribe();
         status_rx.mark_changed();
@@ -279,8 +308,12 @@ impl Runner<'_> {
                     let status = status_rx.borrow_and_update().clone();
                     let err = status.error.map(Error::Tunnel);
 
-                    match status.state {
-                        TunnelState::Connected => {
+                    while pending.front().is_some_and(|itm| itm.0 <= status.revision) {
+                        applied = pending.pop_front().map(|itm| itm.1);
+                    }
+
+                    match (status.state, &applied) {
+                        (TunnelState::Connected, Some(state)) => {
                             if !is_connected {
                                 log::info!("Connected to {}", self.conn.domain);
                             }
@@ -291,13 +324,18 @@ impl Runner<'_> {
                                 );
                             }
                             is_connected = true;
-                            self.conn.notify(ConnectEvent::Connected(get_connection(&state)));
+                            self.conn.notify(ConnectEvent::Connected(get_connection(state)));
                         }
-                        TunnelState::Connecting | TunnelState::Reconnecting => {
-                            if is_connected {
+                        (
+                            TunnelState::Connected
+                            | TunnelState::Connecting
+                            | TunnelState::Reconnecting,
+                            state,
+                        ) => {
+                            if let Some(state) = state.as_ref().filter(|_| is_connected) {
                                 self.conn.notify(ConnectEvent::Reconnecting(
                                     err,
-                                    Some(get_connection(&state)),
+                                    Some(get_connection(state)),
                                 ));
                             } else if err.is_some() {
                                 self.conn.notify(if was_connected {
@@ -307,7 +345,7 @@ impl Runner<'_> {
                                 });
                             }
                         }
-                        TunnelState::Failed => {
+                        (TunnelState::Failed, _) => {
                             return Ok(Attempt {
                                 err: Some(err.unwrap_or_else(|| {
                                     Error::Tunnel(TunnelError::new(
@@ -319,13 +357,16 @@ impl Runner<'_> {
                                 is_connected,
                             });
                         }
-                        TunnelState::Idle => {}
+                        (TunnelState::Idle, _) => {}
                     }
                 }
                 _ = info_rx.changed() => {
                     info_rx.borrow_and_update();
-                    if handler.is_connected() && is_connected {
-                        self.conn.notify(ConnectEvent::Connected(get_connection(&state)));
+                    if let Some(state) = applied
+                        .as_ref()
+                        .filter(|_| is_connected && handler.is_connected())
+                    {
+                        self.conn.notify(ConnectEvent::Connected(get_connection(state)));
                     }
                 }
                 _ = keepalive.tick() => {
@@ -362,15 +403,14 @@ impl Runner<'_> {
                         continue;
                     }
 
-                    if let Err(err) = tunnel.set_config(&self.get_tunnel_config(&next)) {
-                        log::error!("Could not handle the Connection state: {err}");
-                        continue;
+                    match tunnel.set_config(&self.get_tunnel_config(&next)) {
+                        Ok(revision) => pending.push_back((revision, next.clone())),
+                        Err(err) => {
+                            log::error!("Could not handle the Connection state: {err}");
+                            continue;
+                        }
                     }
                     state = next;
-
-                    if handler.is_connected() && is_connected {
-                        self.conn.notify(ConnectEvent::Connected(get_connection(&state)));
-                    }
                 }
             }
         }
@@ -449,6 +489,7 @@ impl Handler {
             status: watch::Sender::new(TunnelStatus {
                 state: TunnelState::Idle,
                 error: None,
+                revision: 0,
             }),
             info: watch::Sender::new(NetworkInfo::default()),
         }
@@ -482,6 +523,27 @@ impl TunnelHandler for Handler {
 
     fn on_network(&self, info: NetworkInfo) {
         self.info.send_replace(info);
+    }
+
+    fn has_flow(&self) -> bool {
+        self.host.is_some()
+    }
+
+    fn read_packets(&self) {
+        let Some(tunnel) = self.tunnel.lock().unwrap().clone() else {
+            return;
+        };
+
+        if let Some(itm) = &self.host {
+            itm.host
+                .read_packets(Box::new(move |packets| tunnel.send_packets(packets)));
+        }
+    }
+
+    fn write_packets(&self, packets: &[&[u8]]) {
+        if let Some(itm) = &self.host {
+            itm.host.write_packets(packets);
+        }
     }
 
     fn on_request(&self, request_id: u64, request: TunnelRequest) {
@@ -638,7 +700,7 @@ fn needs_reconnect(err: &Error) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tunnel::NetworkConfig;
+    use crate::tunnel::{NetworkConfig, PacketHandler};
 
     #[test]
     fn test_needs_reconnect() {
@@ -692,6 +754,10 @@ mod tests {
         async fn apply(&self, _: &str, _: &TunnelSpec) -> Result<()> {
             std::future::pending().await
         }
+
+        fn read_packets(&self, _: PacketHandler) {}
+
+        fn write_packets(&self, _: &[&[u8]]) {}
     }
 
     #[tokio::test(start_paused = true)]

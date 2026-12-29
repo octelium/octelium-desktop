@@ -285,6 +285,21 @@ pub fn get_random_bytes(len: usize) -> Result<Vec<u8>> {
 }
 
 pub fn write_file_atomically(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    do_write_file(path, data, |tmp| std::fs::rename(tmp, path))
+}
+
+pub fn create_file_atomically(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    do_write_file(path, data, |tmp| {
+        std::fs::hard_link(tmp, path)?;
+        std::fs::remove_file(tmp)
+    })
+}
+
+fn do_write_file(
+    path: &Path,
+    data: &[u8],
+    commit: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     let dir = path
         .parent()
         .ok_or_else(|| std::io::Error::other("The file has no directory"))?;
@@ -301,7 +316,7 @@ pub fn write_file_atomically(path: &Path, data: &[u8]) -> std::io::Result<()> {
         file.sync_all()?;
         drop(file);
 
-        std::fs::rename(&tmp, path)
+        commit(&tmp)
     })();
 
     if ret.is_err() {

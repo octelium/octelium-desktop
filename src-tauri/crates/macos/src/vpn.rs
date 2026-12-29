@@ -9,7 +9,8 @@ use dispatch2::DispatchQueue;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObjectProtocol, ProtocolObject};
 use objc2_foundation::{
-    NSArray, NSData, NSDictionary, NSError, NSNotification, NSNotificationCenter, NSString,
+    NSArray, NSData, NSDictionary, NSError, NSMutableDictionary, NSNotification,
+    NSNotificationCenter, NSString,
 };
 use objc2_network_extension::{
     NEOnDemandRule, NEOnDemandRuleConnect, NETunnelProviderManager, NETunnelProviderProtocol,
@@ -31,6 +32,8 @@ use crate::get_error_message;
 use crate::notify::Observer;
 
 const DESCRIPTION: &str = "Octelium";
+const OWNER_KEY: &str = "owner";
+const OWNER: &str = "app";
 const MESSAGE_TIMEOUT: Duration = Duration::from_secs(5);
 const LAST_ERROR_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -54,26 +57,69 @@ pub struct VpnManager {
 
 struct Inner {
     bundle_id: String,
-    manager: Mutex<Option<Manager>>,
+    state: Mutex<State>,
     status: watch::Sender<VpnStatus>,
+}
+
+#[derive(Default)]
+struct State {
+    managers: Vec<Manager>,
+    revision: u64,
+    is_saving: bool,
+}
+
+impl State {
+    fn get_managers(&self) -> Vec<Retained<NETunnelProviderManager>> {
+        self.managers.iter().map(|itm| itm.0.clone()).collect()
+    }
+
+    fn set_managers(&mut self, managers: Vec<Retained<NETunnelProviderManager>>) {
+        let domain = self.managers.first().and_then(|itm| get_domain(&itm.0));
+
+        self.managers = managers.into_iter().map(Manager).collect();
+        self.select(|itm| domain.is_some() && get_domain(itm) == domain);
+        self.select(is_active);
+    }
+
+    fn select(&mut self, f: impl Fn(&NETunnelProviderManager) -> bool) {
+        if let Some(index) = self.managers.iter().position(|itm| f(&itm.0)) {
+            self.managers.swap(0, index);
+        }
+    }
 }
 
 impl Inner {
     fn get_manager(&self) -> Option<Retained<NETunnelProviderManager>> {
-        self.manager
+        self.state
             .lock()
             .unwrap()
-            .as_ref()
+            .managers
+            .first()
             .map(|itm| itm.0.clone())
     }
 
-    fn set_manager(&self, arg: Option<Retained<NETunnelProviderManager>>) {
-        *self.manager.lock().unwrap() = arg.map(Manager);
+    fn set_manager(&self, manager: &Retained<NETunnelProviderManager>) {
+        {
+            let mut state = self.state.lock().unwrap();
+            if !state.managers.iter().any(|itm| itm.0 == *manager) {
+                state.managers.push(Manager(manager.clone()));
+            }
+            state.select(|itm| *itm == **manager);
+        }
+
         self.refresh();
     }
 
     fn refresh(&self) {
-        let (domain, state, is_on_demand) = match self.get_manager() {
+        let manager = {
+            let mut state = self.state.lock().unwrap();
+            if !state.managers.first().is_some_and(|itm| is_active(&itm.0)) {
+                state.select(is_active);
+            }
+            state.managers.first().map(|itm| itm.0.clone())
+        };
+
+        let (domain, state, is_on_demand) = match manager {
             Some(itm) => unsafe {
                 (
                     get_domain(&itm),
@@ -93,6 +139,15 @@ impl Inner {
     }
 
     fn load(self: &Arc<Self>, reply: Option<oneshot::Sender<Result<()>>>) {
+        let revision = {
+            let mut state = self.state.lock().unwrap();
+            if state.is_saving {
+                return;
+            }
+            state.revision += 1;
+            state.revision
+        };
+
         let inner = self.clone();
         let reply = Cell::new(reply);
 
@@ -104,9 +159,7 @@ impl Inner {
                         get_error_message(err)
                     ))),
                     None => {
-                        inner.set_manager(
-                            unsafe { managers.as_ref() }.and_then(|itm| inner.choose(itm)),
-                        );
+                        inner.set_managers(revision, unsafe { managers.as_ref() });
                         Ok(())
                     }
                 };
@@ -120,12 +173,10 @@ impl Inner {
         unsafe { NETunnelProviderManager::loadAllFromPreferencesWithCompletionHandler(&handler) };
     }
 
-    fn choose(
-        &self,
-        managers: &NSArray<NETunnelProviderManager>,
-    ) -> Option<Retained<NETunnelProviderManager>> {
-        let managers: Vec<_> = managers
+    fn set_managers(&self, revision: u64, managers: Option<&NSArray<NETunnelProviderManager>>) {
+        let managers = managers
             .iter()
+            .flat_map(|itm| itm.iter())
             .filter(|itm| {
                 get_protocol(itm)
                     .and_then(|itm| unsafe { itm.providerBundleIdentifier() })
@@ -133,15 +184,15 @@ impl Inner {
             })
             .collect();
 
-        let is_active = |itm: &Retained<NETunnelProviderManager>| {
-            get_vpn_state(unsafe { itm.connection().status() }) != VpnState::Disconnected
-        };
+        {
+            let mut state = self.state.lock().unwrap();
+            if state.revision != revision {
+                return;
+            }
+            state.set_managers(managers);
+        }
 
-        managers
-            .iter()
-            .find(|itm| is_active(itm))
-            .or(managers.first())
-            .cloned()
+        self.refresh();
     }
 
     fn configure(
@@ -154,23 +205,33 @@ impl Inner {
             return;
         }
 
-        let manager = self
-            .get_manager()
+        let managers = self.state.lock().unwrap().get_managers();
+
+        let managed = managers
+            .iter()
+            .find(|itm| !is_owned(itm) && get_domain(itm).as_deref() == Some(domain));
+        if let Some(manager) = managed {
+            self.set_manager(manager);
+
+            if unsafe { manager.isEnabled() } {
+                let _ = reply.send(Ok(()));
+                return;
+            }
+
+            unsafe { manager.setEnabled(true) };
+            self.save(manager.clone(), reply);
+            return;
+        }
+
+        let manager = managers
+            .iter()
+            .find(|itm| is_owned(itm))
+            .cloned()
             .unwrap_or_else(|| unsafe { NETunnelProviderManager::new() });
 
         unsafe {
             let proto = get_protocol(&manager).unwrap_or_else(|| NETunnelProviderProtocol::new());
-            let domain = NSString::from_str(domain);
-
-            proto.setProviderBundleIdentifier(Some(&NSString::from_str(&self.bundle_id)));
-            proto.setServerAddress(Some(&domain));
-            proto.setProviderConfiguration(Some(&NSDictionary::from_slices(
-                &[&*NSString::from_str(DOMAIN_KEY)],
-                &[domain.as_ref() as &AnyObject],
-            )));
-            proto.setIncludeAllNetworks(false);
-            proto.setEnforceRoutes(true);
-            proto.setDisconnectOnSleep(false);
+            set_protocol(&proto, &self.bundle_id, domain);
 
             manager.setProtocolConfiguration(Some(&proto));
             manager.setLocalizedDescription(Some(&NSString::from_str(DESCRIPTION)));
@@ -181,7 +242,7 @@ impl Inner {
             manager.setOnDemandEnabled(on_demand);
         }
 
-        self.set_manager(Some(manager.clone()));
+        self.set_manager(&manager);
         self.save(manager, reply);
     }
 
@@ -190,6 +251,12 @@ impl Inner {
         manager: Retained<NETunnelProviderManager>,
         reply: oneshot::Sender<Result<()>>,
     ) {
+        {
+            let mut state = self.state.lock().unwrap();
+            state.is_saving = true;
+            state.revision += 1;
+        }
+
         let inner = self.clone();
         let itm = manager.clone();
         let reply: Reply<Result<()>> = Cell::new(Some(reply));
@@ -200,7 +267,7 @@ impl Inner {
             };
 
             if let Some(err) = unsafe { err.as_ref() } {
-                inner.load(None);
+                inner.finish_save();
                 let _ = reply.send(Err(get_save_error(err)));
                 return;
             }
@@ -215,10 +282,11 @@ impl Inner {
                         get_error_message(err)
                     ))),
                     None => {
-                        inner.set_manager(Some(manager.clone()));
+                        inner.set_manager(&manager);
                         Ok(())
                     }
                 };
+                inner.finish_save();
 
                 if let Some(tx) = reply.take() {
                     let _ = tx.send(ret);
@@ -228,6 +296,11 @@ impl Inner {
         });
 
         unsafe { manager.saveToPreferencesWithCompletionHandler(Some(&handler)) };
+    }
+
+    fn finish_save(self: &Arc<Self>) {
+        self.state.lock().unwrap().is_saving = false;
+        self.load(None);
     }
 
     fn start(&self, domain: &str, opts: &ConnectionOptions) -> Result<()> {
@@ -264,7 +337,7 @@ impl VpnManager {
     pub async fn new(cfg: &Config) -> Result<Arc<Self>> {
         let inner = Arc::new(Inner {
             bundle_id: cfg.tunnel_bundle_id.clone(),
-            manager: Mutex::new(None),
+            state: Mutex::default(),
             status: watch::Sender::default(),
         });
 
@@ -417,7 +490,7 @@ impl Vpn for VpnManager {
 async fn set_on_demand(inner: &Arc<Inner>, arg: bool) -> Result<()> {
     on_main(inner, move |inner, tx| {
         match inner.get_manager() {
-            Some(itm) if unsafe { itm.isOnDemandEnabled() } != arg => {
+            Some(itm) if is_owned(&itm) && unsafe { itm.isOnDemandEnabled() } != arg => {
                 unsafe { itm.setOnDemandEnabled(arg) };
                 inner.save(itm, tx);
             }
@@ -461,12 +534,51 @@ fn get_protocol(arg: &NETunnelProviderManager) -> Option<Retained<NETunnelProvid
         .ok()
 }
 
-fn get_domain(arg: &NETunnelProviderManager) -> Option<String> {
-    unsafe { get_protocol(arg)?.providerConfiguration() }?
-        .objectForKey(&NSString::from_str(DOMAIN_KEY))?
+fn set_protocol(proto: &NETunnelProviderProtocol, bundle_id: &str, domain: &str) {
+    let domain = NSString::from_str(domain);
+
+    let cfg = NSMutableDictionary::<NSString, AnyObject>::new();
+    unsafe {
+        if let Some(itm) = proto.providerConfiguration() {
+            cfg.addEntriesFromDictionary(&itm);
+        }
+        cfg.setObject_forKey(
+            domain.as_ref(),
+            ProtocolObject::from_ref(&*NSString::from_str(DOMAIN_KEY)),
+        );
+        cfg.setObject_forKey(
+            NSString::from_str(OWNER).as_ref(),
+            ProtocolObject::from_ref(&*NSString::from_str(OWNER_KEY)),
+        );
+
+        proto.setProviderBundleIdentifier(Some(&NSString::from_str(bundle_id)));
+        proto.setServerAddress(Some(&domain));
+        proto.setProviderConfiguration(Some(&cfg));
+        proto.setIncludeAllNetworks(false);
+        proto.setEnforceRoutes(true);
+        proto.setDisconnectOnSleep(false);
+    }
+}
+
+fn get_provider_string(arg: &NETunnelProviderProtocol, key: &str) -> Option<String> {
+    unsafe { arg.providerConfiguration() }?
+        .objectForKey(&NSString::from_str(key))?
         .downcast::<NSString>()
         .ok()
         .map(|itm| itm.to_string())
+}
+
+fn get_domain(arg: &NETunnelProviderManager) -> Option<String> {
+    get_provider_string(&*get_protocol(arg)?, DOMAIN_KEY)
+}
+
+fn is_owned(arg: &NETunnelProviderManager) -> bool {
+    get_protocol(arg)
+        .is_some_and(|itm| get_provider_string(&itm, OWNER_KEY).as_deref() == Some(OWNER))
+}
+
+fn is_active(arg: &NETunnelProviderManager) -> bool {
+    get_vpn_state(unsafe { arg.connection().status() }) != VpnState::Disconnected
 }
 
 fn get_vpn_state(arg: NEVPNStatus) -> VpnState {
@@ -532,6 +644,35 @@ mod tests {
         ] {
             assert_eq!(get_vpn_state(arg), expected);
         }
+    }
+
+    #[test]
+    fn test_set_protocol() {
+        let proto = unsafe { NETunnelProviderProtocol::new() };
+        let value = NSString::from_str("value");
+        unsafe {
+            proto.setProviderConfiguration(Some(&NSDictionary::from_slices(
+                &[
+                    &*NSString::from_str("key"),
+                    &*NSString::from_str(DOMAIN_KEY),
+                ],
+                &[value.as_ref() as &AnyObject, value.as_ref()],
+            )));
+        }
+        assert_eq!(get_provider_string(&proto, OWNER_KEY), None);
+
+        set_protocol(&proto, "com.octelium.desktop.tunnel", "example.com");
+        for (key, expected) in [
+            ("key", "value"),
+            (DOMAIN_KEY, "example.com"),
+            (OWNER_KEY, OWNER),
+        ] {
+            assert_eq!(get_provider_string(&proto, key).as_deref(), Some(expected));
+        }
+        assert_eq!(
+            unsafe { proto.serverAddress() }.unwrap().to_string(),
+            "example.com"
+        );
     }
 
     #[test]

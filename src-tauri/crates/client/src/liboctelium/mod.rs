@@ -32,21 +32,15 @@ pub enum Platform {
     Native,
 }
 
-type TunnelNewFn = unsafe extern "C" fn(u32, *const octelium_tunnel_opts_t, *mut u64) -> i32;
-type TunnelSetConfigFn = unsafe extern "C" fn(u64, *const octelium_config_t) -> i32;
-type TunnelSetNetworkStateFn = unsafe extern "C" fn(u64, *const octelium_network_state_t) -> i32;
-type TunnelCompleteRequestFn = unsafe extern "C" fn(u64, u64, *const octelium_response_t) -> i32;
-type TunnelFreeFn = unsafe extern "C" fn(u64);
-type StringFn = unsafe extern "C" fn() -> *const c_char;
-
 pub struct Library {
     version: String,
-    last_error: StringFn,
-    tunnel_new: TunnelNewFn,
-    tunnel_set_config: TunnelSetConfigFn,
-    tunnel_set_network_state: TunnelSetNetworkStateFn,
-    tunnel_complete_request: TunnelCompleteRequestFn,
-    tunnel_free: TunnelFreeFn,
+    last_error: octelium_last_error_fn,
+    tunnel_new: octelium_tunnel_new_fn,
+    tunnel_set_config: octelium_tunnel_set_config_fn,
+    tunnel_set_network_state: octelium_tunnel_set_network_state_fn,
+    tunnel_complete_request: octelium_tunnel_complete_request_fn,
+    tunnel_send_packets: octelium_tunnel_send_packets_fn,
+    tunnel_free: octelium_tunnel_free_fn,
     _lib: libloading::Library,
 }
 
@@ -62,11 +56,11 @@ impl Library {
         unsafe {
             let lib = libloading::Library::new(path).map_err(get_err)?;
 
-            let abi_version: unsafe extern "C" fn() -> u32 =
+            let abi_version: octelium_abi_version_fn =
                 *lib.get(b"octelium_abi_version\0").map_err(get_err)?;
             check_abi_version(abi_version())?;
 
-            let version: StringFn = *lib.get(b"octelium_version\0").map_err(get_err)?;
+            let version: octelium_version_fn = *lib.get(b"octelium_version\0").map_err(get_err)?;
 
             Ok(Arc::new(Self {
                 version: get_string(version()),
@@ -78,6 +72,9 @@ impl Library {
                     .map_err(get_err)?,
                 tunnel_complete_request: *lib
                     .get(b"octelium_tunnel_complete_request\0")
+                    .map_err(get_err)?,
+                tunnel_send_packets: *lib
+                    .get(b"octelium_tunnel_send_packets\0")
                     .map_err(get_err)?,
                 tunnel_free: *lib.get(b"octelium_tunnel_free\0").map_err(get_err)?,
                 _lib: lib,
@@ -137,6 +134,7 @@ pub struct LibOctelium {
 impl TunnelFactory for LibOctelium {
     fn create(&self, domain: &str, handler: Arc<dyn TunnelHandler>) -> Result<Arc<dyn Tunnel>> {
         let device_name = get_device_name(domain).map(get_cstring);
+        let has_flow = self.platform == Platform::Host && handler.has_flow();
 
         let ctx = Box::new(Context {
             lib: self.lib.clone(),
@@ -156,6 +154,8 @@ impl TunnelFactory for LibOctelium {
             on_event: Some(on_event),
             on_request: Some(on_request),
             protect_socket: None,
+            read_packets: has_flow.then_some(read_packets as octelium_read_packets_fn),
+            write_packets: has_flow.then_some(write_packets as octelium_write_packets_fn),
             platform: match self.platform {
                 Platform::Host => OCTELIUM_PLATFORM_HOST,
                 Platform::Native => OCTELIUM_PLATFORM_NATIVE,
@@ -206,13 +206,16 @@ struct LibTunnel {
 }
 
 impl Tunnel for LibTunnel {
-    fn set_config(&self, config: &TunnelConfig) -> std::result::Result<(), TunnelError> {
+    fn set_config(&self, config: &TunnelConfig) -> std::result::Result<u64, TunnelError> {
         check_config(config)?;
 
+        let mut revision = 0;
         with_config(config, |cfg| {
             self.lib
-                .check(unsafe { (self.lib.tunnel_set_config)(self.tunnel, cfg) })
-        })
+                .check(unsafe { (self.lib.tunnel_set_config)(self.tunnel, cfg, &mut revision) })
+        })?;
+
+        Ok(revision)
     }
 
     fn set_network_state(&self, state: &NetworkState) {
@@ -232,6 +235,23 @@ impl Tunnel for LibTunnel {
 
     fn complete(&self, request_id: u64, response: TunnelResponse) {
         complete_request(&self.lib, self.tunnel, request_id, response);
+    }
+
+    fn send_packets(&self, packets: &[&[u8]]) {
+        let packets: Vec<octelium_packet_t> = packets
+            .iter()
+            .map(|itm| octelium_packet_t {
+                data: itm.as_ptr(),
+                len: itm.len(),
+            })
+            .collect();
+
+        let ret = self.lib.check(unsafe {
+            (self.lib.tunnel_send_packets)(self.tunnel, packets.as_ptr(), packets.len())
+        });
+        if let Err(err) = ret {
+            log::debug!("Could not send the packets to the tunnel: {err}");
+        }
     }
 
     fn close(&self) {
@@ -306,6 +326,7 @@ unsafe extern "C" fn on_event(ctx: *mut c_void, event: *const octelium_event_t) 
             },
             error: (ev.error != OCTELIUM_OK)
                 .then(|| TunnelError::new(ev.error.into(), get_string(ev.message))),
+            revision: ev.revision,
         }),
         OCTELIUM_EVENT_LOG => {
             let level = match ev.log_level {
@@ -356,6 +377,28 @@ unsafe extern "C" fn on_request(
             )),
         ),
     }
+}
+
+unsafe extern "C" fn read_packets(ctx: *mut c_void) {
+    if let Some(ctx) = (ctx as *const Context).as_ref() {
+        ctx.handler.read_packets();
+    }
+}
+
+unsafe extern "C" fn write_packets(
+    ctx: *mut c_void,
+    packets: *const octelium_packet_t,
+    packets_len: usize,
+) {
+    let Some(ctx) = (ctx as *const Context).as_ref() else {
+        return;
+    };
+
+    let packets: Vec<&[u8]> = get_slice(packets, packets_len)
+        .iter()
+        .map(|itm| get_slice(itm.data, itm.len))
+        .collect();
+    ctx.handler.write_packets(&packets);
 }
 
 unsafe fn get_string(arg: *const c_char) -> String {

@@ -14,7 +14,7 @@ import {
   Operation_State,
   Operation_Type,
 } from "@/gen/client/daemonv1";
-import { openLoginURL } from "@/utils/native";
+import { openLoginURL, showWindow } from "@/utils/native";
 import { beforeEach, expect, test, vi } from "vitest";
 
 import { getTraySummary, handleTrayAction } from "./tray";
@@ -25,7 +25,10 @@ vi.mock("@/features/daemon/actions", () => ({
   disconnect: vi.fn(),
   logout: vi.fn(),
 }));
-vi.mock("@/utils/native", () => ({ openLoginURL: vi.fn() }));
+vi.mock("@/utils/native", () => ({
+  openLoginURL: vi.fn(),
+  showWindow: vi.fn(),
+}));
 
 const handlers = {
   selected: "selected.example.com",
@@ -181,4 +184,23 @@ test("tray connection and navigation actions keep their existing behavior", asyn
 
   await handleTrayAction({ action: "navigate", path: "/settings" }, handlers);
   expect(handlers.navigate).toHaveBeenLastCalledWith("/settings");
+});
+
+test("handleTrayAction does not connect or sign in before the data disclosure", async () => {
+  for (const action of ["connect", "sign-in"] as const) {
+    await handleTrayAction(
+      { action, domain: "example.com" },
+      { ...handlers, needsDataDisclosure: true },
+    );
+  }
+
+  expect(showWindow).toHaveBeenCalledTimes(2);
+  expect(connect).not.toHaveBeenCalled();
+  expect(authenticateBrowser).not.toHaveBeenCalled();
+
+  await handleTrayAction(
+    { action: "disconnect", domain: "example.com" },
+    { ...handlers, needsDataDisclosure: true },
+  );
+  expect(disconnect).toHaveBeenCalledWith("example.com");
 });

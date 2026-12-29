@@ -40,6 +40,10 @@ export const slice = createSlice({
       state.prefs.itemsPerPage = action.payload.itemsPerPage;
     },
 
+    setDataDisclosure: (state, action: PayloadAction<{ version: number }>) => {
+      state.prefs.dataDisclosure = action.payload.version;
+    },
+
     setPrefersDark: (state, action: PayloadAction<{ prefersDark: boolean }>) => {
       state.prefersDark = action.payload.prefersDark;
     },
@@ -55,6 +59,7 @@ export const {
   setTheme,
   setPrimaryDomain,
   setItemsPerPage,
+  setDataDisclosure,
   setPrefersDark,
   setPrefsError,
 } = slice.actions;

@@ -331,6 +331,38 @@ const getSettingsError = (settings: DomainSettings): string | undefined => {
   return undefined;
 };
 
+const getUnsupportedOptions = (options: ConnectionOptions): string[] => {
+  const serviceOptions = options.serviceOptions;
+
+  return [
+    {
+      label: "Implementation mode",
+      isSet:
+        options.implementationMode !==
+          ConnectionOptions_ImplementationMode.IMPLEMENTATION_MODE_UNSPECIFIED &&
+        options.implementationMode !== ConnectionOptions_ImplementationMode.TUN,
+    },
+    {
+      label: "Local DNS server",
+      isSet:
+        !!options.dns?.enableLocalServer ||
+        !!options.dns?.localServerListenAddress,
+    },
+    {
+      label: "Hosted Services",
+      isSet: !!serviceOptions?.serveAll || !!serviceOptions?.serve.length,
+    },
+    { label: "Published Services", isSet: !!serviceOptions?.publish.length },
+    { label: "Embedded SSH server", isSet: !!serviceOptions?.enableEmbeddedSSH },
+    {
+      label: "Embedded SOCKS5 server",
+      isSet: !!serviceOptions?.enableEmbeddedSOCKS5,
+    },
+  ]
+    .filter((item) => item.isSet)
+    .map((item) => item.label);
+};
+
 const DomainSettingsEditor = (props: {
   domain: string;
   state?: DomainState;
@@ -375,6 +407,7 @@ const DomainSettingsEditor = (props: {
     });
   };
 
+  const unsupportedOptions = isLibOctelium ? getUnsupportedOptions(options) : [];
   const formError = getSettingsError(settings);
   const dirty = !DomainSettings.equals(settings, baseline);
   const blocker = useBlocker(dirty);
@@ -429,6 +462,37 @@ const DomainSettingsEditor = (props: {
         </Notice>
       )}
 
+      {unsupportedOptions.length > 0 && (
+        <Notice
+          tone="amber"
+          title="Some saved settings are not supported"
+          icon={<AlertTriangle size={15} aria-hidden />}
+          actions={
+            <Button
+              variant="default"
+              size="xs"
+              onClick={() =>
+                setOptions({
+                  implementationMode:
+                    ConnectionOptions_ImplementationMode.IMPLEMENTATION_MODE_UNSPECIFIED,
+                  dns: options.dns && {
+                    ...options.dns,
+                    enableLocalServer: false,
+                    localServerListenAddress: "",
+                  },
+                  serviceOptions: undefined,
+                })
+              }
+            >
+              Remove them
+            </Button>
+          }
+        >
+          This version of Octelium cannot connect with{" "}
+          {unsupportedOptions.join(", ")}. Remove them and save in order to connect.
+        </Notice>
+      )}
+
       {mutation.isSuccess && (
         <Notice
           tone="emerald"
@@ -446,7 +510,7 @@ const DomainSettingsEditor = (props: {
       >
         <SettingRow
           title="Auto connect"
-          description="Octelium connects this Cluster on its own whenever usable credentials are available."
+          description="Octelium connects this Cluster on its own whenever usable credentials are available. Disconnecting pauses it until Octelium starts again or you connect again."
         >
           <Switch
             aria-label="Auto connect"
@@ -518,7 +582,11 @@ const DomainSettingsEditor = (props: {
           >
             <SettingRow
               title="IP mode"
-              description="Automatic prefers IPv6 only whenever this host supports IPv6."
+              description={
+                isLibOctelium
+                  ? "Automatic uses IPv6 only, or IPv4 only if the Cluster does not support IPv6."
+                  : "Automatic prefers IPv6 only whenever this host supports IPv6."
+              }
             >
               <Select
                 aria-label="IP mode"

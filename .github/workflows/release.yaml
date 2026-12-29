@@ -38,8 +38,11 @@ jobs:
           set -euo pipefail
           requested="$(gh release view --repo octelium/octelium --json tagName --jq .tagName)"
           echo "tag=$requested" >> "$GITHUB_OUTPUT"
-          requested="$(gh release list --repo octelium/liboctelium --json tagName,isLatest --jq '.[] | select(.isLatest) | .tagName')"
-          commit="$(gh api "repos/octelium/liboctelium/commits/${requested:-main}" --jq .sha)"
+          requested="$(tr -d '[:space:]' < liboctelium.version)"
+          commit="$(gh api "repos/octelium/liboctelium/commits/$requested" --jq .sha)"
+          if [[ "$commit" != "$requested" ]]; then
+            echo "::warning::liboctelium is not pinned to a commit. Using $commit of $requested"
+          fi
           echo "liboctelium-commit=$commit" >> "$GITHUB_OUTPUT"
 
   build:

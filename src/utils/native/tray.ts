@@ -13,7 +13,7 @@ import {
   isConnected,
   isConnectionBusy,
 } from "@/utils/daemon";
-import { openLoginURL, type TraySummary } from "@/utils/native";
+import { openLoginURL, showWindow, type TraySummary } from "@/utils/native";
 
 export type TrayAction = {
   action: "connect" | "disconnect" | "sign-in" | "sign-out" | "navigate";
@@ -62,6 +62,7 @@ export const getTraySummary = (
 export const handleTrayAction = async (
   action: TrayAction,
   handlers: {
+    needsDataDisclosure?: boolean;
     selected?: string;
     selectDomain: (domain: string) => void;
     navigate: (path: string) => void;
@@ -69,6 +70,14 @@ export const handleTrayAction = async (
   },
 ): Promise<void> => {
   const domain = action.domain ?? handlers.selected;
+
+  if (
+    handlers.needsDataDisclosure &&
+    (action.action === "connect" || action.action === "sign-in")
+  ) {
+    await showWindow();
+    return;
+  }
 
   switch (action.action) {
     case "connect":

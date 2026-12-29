@@ -76,6 +76,7 @@ pub enum TunnelState {
 pub struct TunnelStatus {
     pub state: TunnelState,
     pub error: Option<TunnelError>,
+    pub revision: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -143,14 +144,24 @@ pub trait TunnelHandler: Send + Sync {
     fn on_network(&self, info: NetworkInfo);
 
     fn on_request(&self, request_id: u64, request: TunnelRequest);
+
+    fn has_flow(&self) -> bool {
+        false
+    }
+
+    fn read_packets(&self) {}
+
+    fn write_packets(&self, _packets: &[&[u8]]) {}
 }
 
 pub trait Tunnel: Send + Sync {
-    fn set_config(&self, config: &TunnelConfig) -> std::result::Result<(), TunnelError>;
+    fn set_config(&self, config: &TunnelConfig) -> std::result::Result<u64, TunnelError>;
 
     fn set_network_state(&self, state: &NetworkState);
 
     fn complete(&self, request_id: u64, response: TunnelResponse);
+
+    fn send_packets(&self, packets: &[&[u8]]);
 
     fn close(&self);
 }
@@ -159,7 +170,13 @@ pub trait TunnelFactory: Send + Sync {
     fn create(&self, domain: &str, handler: Arc<dyn TunnelHandler>) -> Result<Arc<dyn Tunnel>>;
 }
 
+pub type PacketHandler = Box<dyn FnOnce(&[&[u8]]) + Send>;
+
 #[async_trait]
 pub trait TunnelHost: Send + Sync {
     async fn apply(&self, domain: &str, spec: &TunnelSpec) -> Result<()>;
+
+    fn read_packets(&self, handler: PacketHandler);
+
+    fn write_packets(&self, packets: &[&[u8]]);
 }

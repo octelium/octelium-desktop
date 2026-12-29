@@ -37,6 +37,12 @@ test("normalizePrefs", () => {
     const ret = normalizePrefs({ notifications: "yes" } as never);
     expect(ret.notifications).toEqual(defaultPrefs.notifications);
   }
+  {
+    expect(normalizePrefs({ dataDisclosure: 1 }).dataDisclosure).toEqual(1);
+    expect(
+      normalizePrefs({ dataDisclosure: "1" } as never).dataDisclosure,
+    ).toEqual(0);
+  }
 });
 
 test("resolveTheme", () => {

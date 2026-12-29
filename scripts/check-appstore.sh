@@ -50,12 +50,33 @@ done
 [ "$(get_info "${APP}" OcteliumTunnelBundleID)" = "$(get_info "${APPEX}" CFBundleIdentifier)" ] ||
   fail "OcteliumTunnelBundleID is not the bundle ID of the network extension"
 
+WORK_DIR="$(mktemp -d)"
+trap 'rm -rf "${WORK_DIR}"' EXIT
+ENTITLEMENTS="${WORK_DIR}/entitlements.plist"
+
+check_entitlement() {
+  [ "$(/usr/libexec/PlistBuddy -c "Print :$2" "${ENTITLEMENTS}" 2>/dev/null)" = "$3" ] ||
+    fail "The entitlement $2 of $1 is not $3"
+}
+
+TEAM_ID=""
+
 for bundle in "${APP}" "${APPEX}"; do
-  entitlements="$(codesign -d --entitlements - --xml "${bundle}" 2>/dev/null)"
-  for value in com.apple.security.app-sandbox packet-tunnel-provider \
-    "$(get_info "${APP}" OcteliumAppGroup)" "$(get_info "${APP}" OcteliumKeychainGroup)"; do
-    grep -Fq "${value}" <<< "${entitlements}" || fail "${bundle} is not entitled to ${value}"
-  done
+  codesign -d --entitlements - --xml "${bundle}" > "${ENTITLEMENTS}" 2>/dev/null
+  plutil -lint "${ENTITLEMENTS}" >/dev/null
+
+  team_id="$(/usr/libexec/PlistBuddy -c "Print :com.apple.developer.team-identifier" "${ENTITLEMENTS}")"
+  [ "${team_id}" = "${TEAM_ID:-${team_id}}" ] ||
+    fail "The application and the network extension have different teams"
+  TEAM_ID="${team_id}"
+
+  check_entitlement "${bundle}" com.apple.application-identifier \
+    "${TEAM_ID}.$(get_info "${bundle}" CFBundleIdentifier)"
+  check_entitlement "${bundle}" com.apple.security.app-sandbox true
+  check_entitlement "${bundle}" com.apple.security.network.client true
+  check_entitlement "${bundle}" com.apple.developer.networking.networkextension:0 packet-tunnel-provider
+  check_entitlement "${bundle}" com.apple.security.application-groups:0 "$(get_info "${APP}" OcteliumAppGroup)"
+  check_entitlement "${bundle}" keychain-access-groups:0 "$(get_info "${APP}" OcteliumKeychainGroup)"
 done
 
 echo "${APP} is valid"

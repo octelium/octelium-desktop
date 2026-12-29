@@ -19,7 +19,7 @@
 
 use std::ffi::{c_char, c_void};
 
-pub const OCTELIUM_ABI_VERSION_MAJOR: u32 = 3;
+pub const OCTELIUM_ABI_VERSION_MAJOR: u32 = 4;
 pub const OCTELIUM_ABI_VERSION_MINOR: u32 = 0;
 pub const OCTELIUM_ABI_VERSION: u32 =
     (OCTELIUM_ABI_VERSION_MAJOR << 16) | OCTELIUM_ABI_VERSION_MINOR;
@@ -210,6 +210,7 @@ pub struct octelium_event_t {
     pub error: i32,
     pub log_level: u32,
     pub created_at: i64,
+    pub revision: u64,
     pub message: *const c_char,
     pub network_info: *const octelium_network_info_t,
 }
@@ -220,11 +221,20 @@ pub struct octelium_stats_t {
     pub state: u32,
     pub gateways: u32,
     pub connected_gateways: u32,
+    pub revision: u64,
     pub tx_packets: u64,
     pub tx_bytes: u64,
     pub rx_packets: u64,
     pub rx_bytes: u64,
-    pub dropped_packets: u64,
+    pub tx_dropped_packets: u64,
+    pub rx_dropped_packets: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct octelium_packet_t {
+    pub data: *const u8,
+    pub len: usize,
 }
 
 pub type octelium_event_fn = unsafe extern "C" fn(ctx: *mut c_void, event: *const octelium_event_t);
@@ -234,6 +244,11 @@ pub type octelium_request_fn =
 
 pub type octelium_protect_socket_fn = unsafe extern "C" fn(ctx: *mut c_void, fd: i32) -> i32;
 
+pub type octelium_read_packets_fn = unsafe extern "C" fn(ctx: *mut c_void);
+
+pub type octelium_write_packets_fn =
+    unsafe extern "C" fn(ctx: *mut c_void, packets: *const octelium_packet_t, packets_len: usize);
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct octelium_tunnel_opts_t {
@@ -241,9 +256,40 @@ pub struct octelium_tunnel_opts_t {
     pub on_event: Option<octelium_event_fn>,
     pub on_request: Option<octelium_request_fn>,
     pub protect_socket: Option<octelium_protect_socket_fn>,
+    pub read_packets: Option<octelium_read_packets_fn>,
+    pub write_packets: Option<octelium_write_packets_fn>,
     pub platform: u32,
     pub log_level: u32,
     pub device_name: *const c_char,
     pub root_certs: *const c_char,
     pub insecure_tls: u8,
 }
+
+pub type octelium_abi_version_fn = unsafe extern "C" fn() -> u32;
+
+pub type octelium_version_fn = unsafe extern "C" fn() -> *const c_char;
+
+pub type octelium_last_error_fn = unsafe extern "C" fn() -> *const c_char;
+
+pub type octelium_tunnel_new_fn = unsafe extern "C" fn(
+    abi_version: u32,
+    opts: *const octelium_tunnel_opts_t,
+    tunnel: *mut u64,
+) -> i32;
+
+pub type octelium_tunnel_set_config_fn =
+    unsafe extern "C" fn(tunnel: u64, config: *const octelium_config_t, revision: *mut u64) -> i32;
+
+pub type octelium_tunnel_set_network_state_fn =
+    unsafe extern "C" fn(tunnel: u64, state: *const octelium_network_state_t) -> i32;
+
+pub type octelium_tunnel_complete_request_fn =
+    unsafe extern "C" fn(tunnel: u64, request_id: u64, response: *const octelium_response_t) -> i32;
+
+pub type octelium_tunnel_send_packets_fn =
+    unsafe extern "C" fn(tunnel: u64, packets: *const octelium_packet_t, packets_len: usize) -> i32;
+
+pub type octelium_tunnel_get_stats_fn =
+    unsafe extern "C" fn(tunnel: u64, stats: *mut octelium_stats_t) -> i32;
+
+pub type octelium_tunnel_free_fn = unsafe extern "C" fn(tunnel: u64);

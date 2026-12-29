@@ -171,6 +171,10 @@ impl ClusterClient {
         Ok(c.connect(req).await?.into_inner())
     }
 
+    pub fn remove(&self, domain: &str) {
+        self.channels.lock().unwrap().remove(domain);
+    }
+
     pub fn close(&self) {
         self.channels.lock().unwrap().clear();
     }
@@ -215,4 +219,34 @@ async fn call<T>(fut: impl Future<Output = std::result::Result<Response<T>, Stat
         .map_err(|_| Error::status(Code::DeadlineExceeded, "The Cluster API call timed out"))??;
 
     Ok(ret.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn test_remove() {
+        let count = Arc::new(AtomicUsize::new(0));
+        let c = ClusterClient::new({
+            let count = count.clone();
+            Arc::new(move |_| {
+                count.fetch_add(1, Ordering::SeqCst);
+                Ok(Endpoint::from_static("http://127.0.0.1:1").connect_lazy())
+            })
+        });
+
+        for domain in ["example.com", "example.org", "example.com"] {
+            c.get_channel(domain).unwrap();
+        }
+        assert_eq!(count.load(Ordering::SeqCst), 2);
+
+        c.remove("example.com");
+        c.get_channel("example.org").unwrap();
+        assert_eq!(count.load(Ordering::SeqCst), 2);
+        c.get_channel("example.com").unwrap();
+        assert_eq!(count.load(Ordering::SeqCst), 3);
+    }
 }

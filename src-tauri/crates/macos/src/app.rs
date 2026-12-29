@@ -36,7 +36,7 @@ impl AppClient {
     }
 
     pub fn is_supported() -> bool {
-        config::has_tunnel_extension()
+        config::has_tunnel_bundle_id()
     }
 
     pub fn get_channel(&self, version: &str) -> Channel {
@@ -110,6 +110,12 @@ impl ClientProvider for AppClient {
 }
 
 async fn new_client(user_agent: &str) -> Result<Client> {
+    if !config::has_tunnel_extension() {
+        return Err(Error::internal(
+            "The network extension is missing from the application. Install Octelium again",
+        ));
+    }
+
     let cfg = Config::load()?;
     let state_dir = cfg.get_state_dir()?;
     let store = cfg.get_secret_store();
