@@ -61,7 +61,6 @@ jobs:
             bundle_config: src-tauri/tauri.bundle.conf.json
             bundles: deb,rpm,appimage
             upgrade_bundles: deb,rpm
-            archive: tar.gz
             executable: octelium-desktop
           - runner: ubuntu-24.04-arm
             os: linux
@@ -71,7 +70,6 @@ jobs:
             bundle_config: src-tauri/tauri.bundle.conf.json
             bundles: deb,rpm,appimage
             upgrade_bundles: deb,rpm
-            archive: tar.gz
             executable: octelium-desktop
           - runner: macos-15-intel
             os: darwin
@@ -80,7 +78,6 @@ jobs:
             bundle_config: src-tauri/tauri.liboctelium.conf.json
             bundles: app
             upgrade_bundles: app
-            archive: tar.gz
             executable: octelium-desktop
           - runner: macos-15
             os: darwin
@@ -89,26 +86,7 @@ jobs:
             bundle_config: src-tauri/tauri.liboctelium.conf.json
             bundles: app
             upgrade_bundles: app
-            archive: tar.gz
             executable: octelium-desktop
-          - runner: windows-latest
-            os: windows
-            arch: amd64
-            target: x86_64-pc-windows-msvc
-            bundle_config: src-tauri/tauri.windows.bundle.conf.json
-            bundles: nsis,msi
-            upgrade_bundles: nsis,msi
-            archive: zip
-            executable: octelium-desktop.exe
-          - runner: windows-11-arm
-            os: windows
-            arch: arm64
-            target: aarch64-pc-windows-msvc
-            bundle_config: src-tauri/tauri.windows.bundle.conf.json
-            bundles: nsis,msi
-            upgrade_bundles: nsis,msi
-            archive: zip
-            executable: octelium-desktop.exe
     runs-on: ${{ matrix.runner }}
     env:
       ENGINE: ${{ matrix.os == 'darwin' && 'liboctelium' || 'daemon' }}
@@ -158,25 +136,17 @@ jobs:
         run: |
           set -euo pipefail
           mkdir octelium-cli
-          gh release download "$OCTELIUM_TAG" --repo octelium/octelium --dir octelium-cli --pattern "octelium-${{ matrix.os }}-${{ matrix.arch }}.${{ matrix.archive }}" --pattern "SHA256SUMS"
+          gh release download "$OCTELIUM_TAG" --repo octelium/octelium --dir octelium-cli --pattern "octelium-${{ matrix.os }}-${{ matrix.arch }}.tar.gz" --pattern "SHA256SUMS"
           cd octelium-cli
-          archive="octelium-${{ matrix.os }}-${{ matrix.arch }}.${{ matrix.archive }}"
+          archive="octelium-${{ matrix.os }}-${{ matrix.arch }}.tar.gz"
           checksum="SHA256SUMS"
           node -e 'const fs=require("fs"),c=require("crypto"),f=process.argv[1],s=process.argv[2],h=c.createHash("sha256").update(fs.readFileSync(f)).digest("hex"),line=fs.readFileSync(s,"utf8").split(/\r?\n/).find(v=>v.trim().endsWith("  "+f));if(!line||line.trim().split(/\s+/)[0]!==h)process.exit(1)' "$archive" "$checksum"
           mkdir extracted
-          if [[ "${{ matrix.archive }}" == "zip" ]]; then
-            "$SYSTEMROOT/System32/tar.exe" -xf "$archive" -C extracted
-          else
-            tar -xzf "$archive" -C extracted
-          fi
-          binary="octelium${{ matrix.os == 'windows' && '.exe' || '' }}"
-          sidecar="../src-tauri/binaries/octelium-desktop-daemon-${{ matrix.target }}${{ matrix.os == 'windows' && '.exe' || '' }}"
+          tar -xzf "$archive" -C extracted
+          sidecar="../src-tauri/binaries/octelium-desktop-daemon-${{ matrix.target }}"
           mkdir -p ../src-tauri/binaries
-          cp "extracted/$binary" "$sidecar"
+          cp extracted/octelium "$sidecar"
           chmod +x "$sidecar"
-          if [[ "${{ matrix.os }}" == "windows" ]]; then
-            cp extracted/wireguard.dll extracted/wintun.dll ../src-tauri/binaries/
-          fi
           printf '%s\n' "$OCTELIUM_TAG" > VERSION
       - name: Build upgrade baseline
         shell: bash
@@ -201,7 +171,7 @@ jobs:
           mkdir "$baseline"
           while IFS= read -r -d '' file; do
             cp "$file" "$baseline/upgrade-baseline-$(basename "$file")"
-          done < <(find "$target/bundle" -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.msi' -o -name '*.pkg' -o -name '*-setup.exe' \) -print0)
+          done < <(find "$target/bundle" -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.pkg' \) -print0)
           rm -rf "$target/bundle"
       - name: Build application
         shell: bash
@@ -244,14 +214,14 @@ jobs:
           target="src-tauri/target/${{ matrix.target }}/release"
           mkdir "$output"
           cp upgrade-baseline/* "$output/"
-          cp "$target/${{ matrix.executable }}" "$output/octelium-desktop-${{ matrix.os }}-${{ matrix.arch }}${{ matrix.os == 'windows' && '.exe' || '' }}"
+          cp "$target/${{ matrix.executable }}" "$output/octelium-desktop-${{ matrix.os }}-${{ matrix.arch }}"
           while IFS= read -r -d '' file; do
             cp "$file" "$output/octelium-desktop-${{ matrix.os }}-${{ matrix.arch }}-$(basename "$file")"
-          done < <(find "$target/bundle" -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' -o -name '*.pkg.tar.zst' -o -name '*.msi' -o -name '*.pkg' -o -name '*-setup.exe' \) -print0)
+          done < <(find "$target/bundle" -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' -o -name '*.pkg.tar.zst' -o -name '*.pkg' \) -print0)
           if [[ "$ENGINE" == "liboctelium" ]]; then
             printf '%s\n' "$LIBOCTELIUM_COMMIT" > "$output/LIBOCTELIUM_COMMIT-${{ matrix.os }}-${{ matrix.arch }}"
           else
-            cp "octelium-cli/octelium-${{ matrix.os }}-${{ matrix.arch }}.${{ matrix.archive }}" "$output/"
+            cp "octelium-cli/octelium-${{ matrix.os }}-${{ matrix.arch }}.tar.gz" "$output/"
             cp octelium-cli/VERSION "$output/OCTELIUM_CLI_VERSION-${{ matrix.os }}-${{ matrix.arch }}"
           fi
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
@@ -261,8 +231,19 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  package-windows:
+    needs: validate
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/package-windows.yaml
+    secrets: inherit
+    with:
+      cli_tag: ${{ needs.validate.outputs.cli-tag }}
+      version: ${{ github.ref_name }}
+
   test-installers:
-    needs: build
+    needs: [build, package-windows]
     permissions:
       actions: read
       contents: read
@@ -270,9 +251,10 @@ jobs:
     with:
       artifact_prefix: release
       macos_engine: liboctelium
+      windows_signed: true
 
   publish:
-    needs: [build, test-installers]
+    needs: [build, package-windows, test-installers]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

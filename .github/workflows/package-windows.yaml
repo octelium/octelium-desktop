@@ -1,0 +1,188 @@
+name: Package Windows
+
+permissions: {}
+
+on:
+  workflow_call:
+    inputs:
+      cli_tag:
+        required: true
+        type: string
+      version:
+        required: false
+        type: string
+        default: ""
+
+jobs:
+  build:
+    name: Build Windows ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-latest
+            arch: amd64
+            target: x86_64-pc-windows-msvc
+          - runner: windows-11-arm
+            arch: arm64
+            target: aarch64-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: ${{ matrix.target }}
+      - run: npm ci
+      - name: Download Octelium CLI
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OCTELIUM_TAG: ${{ inputs.cli_tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          archive="octelium-windows-${{ matrix.arch }}.zip"
+          mkdir octelium-cli
+          gh release download "$OCTELIUM_TAG" --repo octelium/octelium --dir octelium-cli --pattern "$archive" --pattern "SHA256SUMS"
+          cd octelium-cli
+          grep -F "  $archive" SHA256SUMS | sha256sum --check --strict
+          mkdir extracted
+          "$SYSTEMROOT/System32/tar.exe" -xf "$archive" -C extracted
+          mkdir -p ../src-tauri/binaries
+          cp extracted/octelium.exe "../src-tauri/binaries/octelium-desktop-daemon-${{ matrix.target }}.exe"
+          cp extracted/wireguard.dll extracted/wintun.dll ../src-tauri/binaries/
+          printf '%s\n' "$OCTELIUM_TAG" > VERSION
+      - name: Build upgrade baseline
+        shell: bash
+        run: npm run tauri build -- --target "${{ matrix.target }}" --bundles nsis,msi --features daemon --config src-tauri/tauri.windows.bundle.conf.json --config '{"version":"0.0.1"}' --ignore-version-mismatches
+      - name: Collect upgrade baseline
+        shell: bash
+        run: |
+          set -euo pipefail
+          target="src-tauri/target/${{ matrix.target }}/release"
+          mkdir upgrade-baseline
+          while IFS= read -r -d '' file; do
+            cp "$file" "upgrade-baseline/upgrade-baseline-$(basename "$file")"
+          done < <(find "$target/bundle" -type f \( -name '*.msi' -o -name '*-setup.exe' \) -print0)
+          rm -rf "$target/bundle"
+      - name: Build application
+        shell: bash
+        env:
+          VITE_APP_VERSION: ${{ inputs.version }}
+        run: npm run tauri build -- --target "${{ matrix.target }}" --no-bundle --features daemon --config src-tauri/tauri.windows.bundle.conf.json
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: unsigned-windows-${{ matrix.arch }}
+          path: |
+            src-tauri/target/${{ matrix.target }}/release/octelium-desktop.exe
+            src-tauri/binaries
+            octelium-cli/octelium-windows-${{ matrix.arch }}.zip
+            octelium-cli/VERSION
+            upgrade-baseline
+          if-no-files-found: error
+          retention-days: 1
+
+  package:
+    name: Sign and package Windows ${{ matrix.arch }}
+    needs: build
+    runs-on: windows-latest
+    environment: windows-signing
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            target: x86_64-pc-windows-msvc
+          - arch: arm64
+            target: aarch64-pc-windows-msvc
+    env:
+      TARGET: ${{ matrix.target }}
+      AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+      AZURE_SIGNING_ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+      AZURE_SIGNING_PROFILE: ${{ vars.AZURE_SIGNING_PROFILE }}
+      AZURE_SIGNING_PROFILE_EKU: ${{ vars.AZURE_SIGNING_PROFILE_EKU }}
+      WINDOWS_PUBLISHER_NAME: ${{ vars.WINDOWS_PUBLISHER_NAME }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: 22
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          dotnet-version: 10.0.x
+      - run: npm ci --ignore-scripts
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: unsigned-windows-${{ matrix.arch }}
+          path: .
+      - name: Install Artifact Signing module
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          Install-Module -Name ArtifactSigning -RequiredVersion 0.1.24 -Scope CurrentUser -Repository PSGallery -Force
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Sign daemon installer script
+        shell: pwsh
+        run: ./scripts/sign-windows.ps1 -FilePath src-tauri/installer/windows/install-daemon.ps1
+      - name: Bundle signed installers
+        shell: bash
+        run: npm run tauri bundle -- --target "$TARGET" --bundles nsis,msi --features daemon --config src-tauri/tauri.windows.bundle.conf.json --config src-tauri/tauri.windows.signed.conf.json
+      - name: Sign standalone executable
+        shell: pwsh
+        run: ./scripts/sign-windows.ps1 -FilePath "src-tauri/target/$env:TARGET/release/octelium-desktop.exe"
+      - name: Verify signatures
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $release = "src-tauri/target/$env:TARGET/release"
+          $installers = @(Get-ChildItem -LiteralPath "$release/bundle" -Recurse -File | Where-Object { $_.Extension -eq ".msi" -or $_.Name -like "*-setup.exe" })
+          if ($installers.Count -ne 2) {
+              throw "Expected an MSI and an NSIS installer, found $($installers.Count)"
+          }
+          $files = @(
+              "$release/octelium-desktop.exe"
+              "src-tauri/binaries/octelium-desktop-daemon-$env:TARGET.exe"
+              "src-tauri/installer/windows/install-daemon.ps1"
+          ) + @($installers.FullName)
+          ./scripts/verify-windows-signatures.ps1 -FilePath $files
+      - name: Collect artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          output="release-output"
+          target="src-tauri/target/$TARGET/release"
+          mkdir "$output"
+          cp upgrade-baseline/* "$output/"
+          cp "$target/octelium-desktop.exe" "$output/octelium-desktop-windows-${{ matrix.arch }}.exe"
+          while IFS= read -r -d '' file; do
+            cp "$file" "$output/octelium-desktop-windows-${{ matrix.arch }}-$(basename "$file")"
+          done < <(find "$target/bundle" -type f \( -name '*.msi' -o -name '*-setup.exe' \) -print0)
+          cp "octelium-cli/octelium-windows-${{ matrix.arch }}.zip" "$output/"
+          cp octelium-cli/VERSION "$output/OCTELIUM_CLI_VERSION-windows-${{ matrix.arch }}"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: release-windows-${{ matrix.arch }}
+          path: release-output/*
+          if-no-files-found: error
+          retention-days: 1

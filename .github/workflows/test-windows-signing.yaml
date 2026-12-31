@@ -1,0 +1,45 @@
+name: Test Windows signing
+
+permissions: {}
+
+on:
+  workflow_dispatch:
+
+jobs:
+  resolve-cli:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+    steps:
+      - id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="$(gh release view --repo octelium/octelium --json tagName --jq .tagName)"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  package-windows:
+    needs: resolve-cli
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/package-windows.yaml
+    secrets: inherit
+    with:
+      cli_tag: ${{ needs.resolve-cli.outputs.tag }}
+
+  test-installers:
+    needs: package-windows
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/installer-test.yaml
+    with:
+      artifact_prefix: release
+      macos_engine: liboctelium
+      windows_only: true
+      windows_signed: true

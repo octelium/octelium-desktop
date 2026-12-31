@@ -11,10 +11,19 @@ on:
       macos_engine:
         required: true
         type: string
+      windows_only:
+        required: false
+        type: boolean
+        default: false
+      windows_signed:
+        required: false
+        type: boolean
+        default: false
 
 jobs:
   linux:
     name: Linux ${{ matrix.arch }} ${{ matrix.package }}
+    if: ${{ !inputs.windows_only }}
     runs-on: ${{ matrix.runner }}
     permissions:
       actions: read
@@ -120,6 +129,7 @@ jobs:
 
   macos:
     name: macOS ${{ matrix.arch }} PKG
+    if: ${{ !inputs.windows_only }}
     runs-on: ${{ matrix.runner }}
     permissions:
       actions: read
@@ -197,12 +207,20 @@ jobs:
             arch: arm64
             installer: nsis
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        if: inputs.windows_signed
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
           name: ${{ inputs.artifact_prefix }}-windows-${{ matrix.arch }}
           path: artifact
       - name: Install, upgrade and uninstall
         shell: pwsh
+        env:
+          WINDOWS_SIGNED: ${{ inputs.windows_signed }}
+          WINDOWS_PUBLISHER_NAME: ${{ vars.WINDOWS_PUBLISHER_NAME }}
+          AZURE_SIGNING_PROFILE_EKU: ${{ vars.AZURE_SIGNING_PROFILE_EKU }}
         run: |
           $ErrorActionPreference = "Stop"
           $installerErrorPath = Join-Path ([Environment]::GetFolderPath("CommonApplicationData")) "Octelium Desktop\installer-error.log"
@@ -256,6 +274,26 @@ jobs:
               return $path
           }
 
+          function Assert-InstalledSignatures {
+              param(
+                  [string]$DaemonPath,
+                  [string[]]$FileName
+              )
+
+              if ($env:WINDOWS_SIGNED -ne "true") {
+                  return
+              }
+              $installPath = Split-Path $DaemonPath
+              $files = @($DaemonPath) + @($FileName | ForEach-Object { Join-Path $installPath $_ })
+              ./scripts/verify-windows-signatures.ps1 -FilePath $files
+              foreach ($driver in @("wireguard.dll", "wintun.dll")) {
+                  $signature = Get-AuthenticodeSignature -LiteralPath (Join-Path $installPath $driver)
+                  if ($signature.Status -ne "Valid" -or $signature.SignerCertificate.Subject -notmatch "WireGuard LLC") {
+                      throw "$driver does not have its vendor signature: $($signature.Status)"
+                  }
+              }
+          }
+
           if ("${{ matrix.installer }}" -eq "msi") {
               $installer = Get-ChildItem artifact -Recurse -Filter *.msi | Where-Object Name -NotLike "upgrade-baseline-*" | Select-Object -First 1
               $baseline = Get-ChildItem artifact -Recurse -Filter upgrade-baseline-*.msi | Select-Object -First 1
@@ -267,6 +305,7 @@ jobs:
               $arguments = @("/i", "`"$($installer.FullName)`"", "/qn", "/norestart", "/l*v", "`"$upgradeLog`"")
               Invoke-Checked -FilePath msiexec.exe -ArgumentList $arguments -LogPath $upgradeLog -Phase "MSI upgrade"
               $daemonPath = Get-DaemonExecutable -Phase "MSI upgrade"
+              Assert-InstalledSignatures -DaemonPath $daemonPath -FileName @("octelium-desktop.exe", "install-daemon.ps1")
               $uninstallLog = Join-Path $env:RUNNER_TEMP "octelium-msi-uninstall.log"
               Invoke-Checked -FilePath msiexec.exe -ArgumentList @("/x", "`"$($installer.FullName)`"", "/qn", "/norestart", "/l*v", "`"$uninstallLog`"") -LogPath $uninstallLog -Phase "MSI uninstall"
           } else {
@@ -279,6 +318,7 @@ jobs:
               $daemonPath = Get-DaemonExecutable -Phase "NSIS upgrade"
               $uninstaller = Get-ChildItem (Split-Path $daemonPath) -Filter *uninstall*.exe | Select-Object -First 1
               if ($null -eq $uninstaller) { throw "NSIS uninstaller not found" }
+              Assert-InstalledSignatures -DaemonPath $daemonPath -FileName @("octelium-desktop.exe", "install-daemon.ps1", $uninstaller.Name)
               Invoke-Checked -FilePath $uninstaller.FullName -ArgumentList @("/S") -Phase "NSIS uninstall"
           }
 
