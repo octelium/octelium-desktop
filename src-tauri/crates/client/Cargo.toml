@@ -53,6 +53,15 @@ core-foundation = "0.10"
 dispatch2 = "0.3"
 security-framework-sys = { version = "2", features = ["OSX_10_15"] }
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_NetworkManagement_IpHelper",
+  "Win32_NetworkManagement_Ndis",
+  "Win32_Networking_WinSock",
+  "Win32_Security_Cryptography",
+] }
+
 [dev-dependencies]
 octelium-grpc = { path = "../grpc" }
 tempfile = "3"

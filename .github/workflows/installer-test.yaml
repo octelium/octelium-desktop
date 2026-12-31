@@ -11,6 +11,10 @@ on:
       macos_engine:
         required: true
         type: string
+      windows_engine:
+        required: false
+        type: string
+        default: daemon
       windows_only:
         required: false
         type: boolean
@@ -294,6 +298,23 @@ jobs:
               }
           }
 
+          function Assert-Engine {
+              param([string]$DaemonPath)
+
+              if ("${{ inputs.windows_engine }}" -ne "liboctelium") {
+                  return
+              }
+              foreach ($library in @("octelium.dll", "wintun.dll")) {
+                  if (-not (Test-Path -LiteralPath (Join-Path (Split-Path $DaemonPath) $library) -PathType Leaf)) {
+                      throw "$library is missing"
+                  }
+              }
+              $logPath = Join-Path ([Environment]::GetFolderPath("CommonApplicationData")) "Octelium Desktop\daemon-state\liboctelium\daemon.log"
+              if (-not (Select-String -LiteralPath $logPath -Pattern "Using liboctelium" -SimpleMatch -Quiet)) {
+                  throw "The Octelium Desktop daemon does not use liboctelium"
+              }
+          }
+
           if ("${{ matrix.installer }}" -eq "msi") {
               $installer = Get-ChildItem artifact -Recurse -Filter *.msi | Where-Object Name -NotLike "upgrade-baseline-*" | Select-Object -First 1
               $baseline = Get-ChildItem artifact -Recurse -Filter upgrade-baseline-*.msi | Select-Object -First 1
@@ -305,6 +326,7 @@ jobs:
               $arguments = @("/i", "`"$($installer.FullName)`"", "/qn", "/norestart", "/l*v", "`"$upgradeLog`"")
               Invoke-Checked -FilePath msiexec.exe -ArgumentList $arguments -LogPath $upgradeLog -Phase "MSI upgrade"
               $daemonPath = Get-DaemonExecutable -Phase "MSI upgrade"
+              Assert-Engine -DaemonPath $daemonPath
               Assert-InstalledSignatures -DaemonPath $daemonPath -FileName @("octelium-desktop.exe", "install-daemon.ps1")
               $uninstallLog = Join-Path $env:RUNNER_TEMP "octelium-msi-uninstall.log"
               Invoke-Checked -FilePath msiexec.exe -ArgumentList @("/x", "`"$($installer.FullName)`"", "/qn", "/norestart", "/l*v", "`"$uninstallLog`"") -LogPath $uninstallLog -Phase "MSI uninstall"
@@ -316,6 +338,7 @@ jobs:
               $daemonPath = Get-DaemonExecutable -Phase "baseline NSIS install"
               Invoke-Checked -FilePath $installer.FullName -ArgumentList @("/S") -Phase "NSIS upgrade"
               $daemonPath = Get-DaemonExecutable -Phase "NSIS upgrade"
+              Assert-Engine -DaemonPath $daemonPath
               $uninstaller = Get-ChildItem (Split-Path $daemonPath) -Filter *uninstall*.exe | Select-Object -First 1
               if ($null -eq $uninstaller) { throw "NSIS uninstaller not found" }
               Assert-InstalledSignatures -DaemonPath $daemonPath -FileName @("octelium-desktop.exe", "install-daemon.ps1", $uninstaller.Name)

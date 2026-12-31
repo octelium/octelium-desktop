@@ -1,10 +1,10 @@
-#![cfg(unix)]
+#![cfg(any(unix, windows))]
 
 #[path = "../../client/tests/common/mod.rs"]
 mod common;
+mod ipc;
 
-use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -22,11 +22,11 @@ use octelium_client::api::daemonv1::{
     UpdateDomainSettingsRequest, WatchStatusRequest,
 };
 use octelium_client::error::Result;
-use octelium_daemon::{Opts, OwnerPolicy};
+use octelium_daemon::{Opts, OwnerPolicy, User};
 use tempfile::TempDir;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
-use tonic::transport::{Channel, Endpoint};
+use tonic::transport::Channel;
 use tonic::{Code, Streaming};
 
 struct Daemon {
@@ -64,7 +64,7 @@ impl Env {
         Opts {
             listen_address: self.get_address(),
             state_dir: self.dir.path().join("state"),
-            owner_id: None,
+            owner: None,
             owner_policy: OwnerPolicy::FirstCaller,
             version: "1.2.3".to_string(),
             channels: self.cluster.channels(),
@@ -73,26 +73,27 @@ impl Env {
     }
 
     fn get_address(&self) -> PathBuf {
-        self.dir.path().join("daemon.sock")
+        ipc::get_address(self.dir.path())
     }
 
     async fn run(&self, opts: Opts) -> (Daemon, MainServiceClient<Channel>) {
         let cancel = CancellationToken::new();
         let task = tokio::spawn(octelium_daemon::run(opts, cancel.clone()));
 
-        let address = self.get_address();
-        wait_for(|| std::os::unix::net::UnixStream::connect(&address).ok()).await;
+        let client = ipc::wait_client(&self.get_address()).await;
 
-        (Daemon { cancel, task }, get_client(&address))
+        (Daemon { cancel, task }, client)
     }
 }
 
-fn get_client(address: &Path) -> MainServiceClient<Channel> {
-    MainServiceClient::new(
-        Endpoint::from_shared(format!("unix:{}", address.display()))
-            .unwrap()
-            .connect_lazy(),
-    )
+fn get_other_user() -> User {
+    let ret = if cfg!(windows) {
+        "S-1-5-21-1-2-3-1001".to_string()
+    } else {
+        (User::current().unwrap().id().parse::<u32>().unwrap() + 1).to_string()
+    };
+
+    ret.parse().unwrap()
 }
 
 async fn wait_status(
@@ -134,12 +135,14 @@ async fn test_daemon() {
     let env = Env::new().await;
     let (daemon, mut c) = env.run(env.get_opts()).await;
 
-    let uid = nix::unistd::getuid().as_raw();
+    let id = User::current().unwrap().id();
 
     let info = c.get_info(GetInfoRequest {}).await.unwrap().into_inner();
     assert_eq!(info.version, "1.2.3");
     assert_eq!(info.api_major_version, 1);
-    assert_eq!(info.principal.unwrap().id, uid.to_string());
+    let principal = info.principal.unwrap();
+    assert_eq!(principal.id, id);
+    assert!(!principal.name.is_empty());
 
     let mut stream = c
         .watch_status(WatchStatusRequest {})
@@ -188,18 +191,17 @@ async fn test_daemon() {
         Code::FailedPrecondition
     );
 
-    let state_dir = env
-        .dir
-        .path()
-        .join("state")
-        .join("users")
-        .join(uid.to_string());
+    let state_dir = env.dir.path().join("state").join("users").join(id);
     for itm in ["octelium.db", "state-key", "installation-id"] {
-        let mode = std::fs::metadata(state_dir.join(itm))
-            .unwrap()
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o777, 0o600, "{itm}");
+        let info = std::fs::metadata(state_dir.join(itm)).unwrap();
+        assert!(info.is_file(), "{itm}");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            assert_eq!(info.permissions().mode() & 0o777, 0o600, "{itm}");
+        }
     }
 
     daemon.stop().await;
@@ -281,7 +283,7 @@ async fn test_daemon_restart() {
 
     let (daemon, _) = env
         .run(Opts {
-            owner_id: Some(nix::unistd::getuid().as_raw()),
+            owner: Some(User::current().unwrap()),
             ..env.get_opts()
         })
         .await;
@@ -292,11 +294,9 @@ async fn test_daemon_restart() {
 #[tokio::test]
 async fn test_daemon_owner() {
     let env = Env::new().await;
-    let uid = nix::unistd::getuid().as_raw();
-
     let (daemon, mut c) = env
         .run(Opts {
-            owner_id: Some(uid + 1),
+            owner: Some(get_other_user()),
             ..env.get_opts()
         })
         .await;

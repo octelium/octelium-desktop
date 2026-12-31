@@ -166,6 +166,9 @@ pub fn get_reconnect_backoff(attempt: u32) -> Duration {
 #[cfg(target_os = "macos")]
 pub use crate::macos::path::run_network_monitor;
 
+#[cfg(windows)]
+pub use crate::windows::path::run_network_monitor;
+
 #[cfg(target_os = "linux")]
 pub async fn run_network_monitor(watcher: &NetworkWatcher) {
     const POLL_INTERVAL: Duration = Duration::from_secs(3);
@@ -174,15 +177,70 @@ pub async fn run_network_monitor(watcher: &NetworkWatcher) {
         let v4 = tokio::fs::read_to_string("/proc/net/route").await;
         let v6 = tokio::fs::read_to_string("/proc/net/ipv6_route").await;
         if let Ok(v4) = v4 {
-            watcher.set(parse_routes(&v4, &v6.unwrap_or_default()).into());
+            watcher.set(get_path(&parse_routes(&v4, &v6.unwrap_or_default())).into());
         }
 
         tokio::time::sleep(POLL_INTERVAL).await;
     }
 }
 
+#[cfg(any(target_os = "linux", windows, test))]
+#[derive(Debug, Clone)]
+pub(crate) struct Route {
+    pub is_v6: bool,
+    pub is_default: bool,
+    pub metric: u32,
+    pub interface_name: String,
+    pub gateway: String,
+}
+
+#[cfg(any(target_os = "linux", windows, test))]
+pub(crate) fn is_tunnel(interface_name: &str) -> bool {
+    interface_name.starts_with("octelium")
+}
+
+#[cfg(any(target_os = "linux", windows, test))]
+pub(crate) fn get_path(routes: &[Route]) -> NetworkPath {
+    let get_default_route = |is_v6: bool| {
+        routes
+            .iter()
+            .filter(|itm| itm.is_default && itm.is_v6 == is_v6)
+            .min_by_key(|itm| itm.metric)
+    };
+
+    let mut ret = NetworkPath::default();
+
+    if let Some(itm) = get_default_route(false) {
+        ret.has_ipv4 = true;
+        ret.interface_name = itm.interface_name.clone();
+        ret.gateways.push(itm.gateway.clone());
+    }
+
+    if let Some(itm) = get_default_route(true) {
+        ret.has_ipv6 = true;
+        if ret.interface_name.is_empty() {
+            ret.interface_name = itm.interface_name.clone();
+        }
+        ret.gateways.push(itm.gateway.clone());
+    }
+
+    if !ret.has_ipv4 && !ret.has_ipv6 {
+        let route = routes
+            .iter()
+            .filter(|itm| !itm.is_v6 && !is_tunnel(&itm.interface_name))
+            .min_by_key(|itm| (itm.metric, itm.interface_name.as_str()));
+        if let Some(itm) = route {
+            ret.has_ipv4 = true;
+            ret.interface_name = itm.interface_name.clone();
+        }
+    }
+
+    ret.is_satisfied = ret.has_ipv4 || ret.has_ipv6;
+    ret
+}
+
 #[cfg(any(target_os = "linux", test))]
-fn parse_routes(v4: &str, v6: &str) -> NetworkPath {
+fn parse_routes(v4: &str, v6: &str) -> Vec<Route> {
     const RTF_UP: u32 = 0x1;
     const RTF_REJECT: u32 = 0x200;
 
@@ -190,52 +248,32 @@ fn parse_routes(v4: &str, v6: &str) -> NetworkPath {
         u32::from_str_radix(flags, 16).is_ok_and(|itm| itm & RTF_UP != 0 && itm & RTF_REJECT == 0)
     };
 
-    let mut ret = NetworkPath::default();
-
-    let route = v4
+    let v4 = v4
         .lines()
         .skip(1)
         .map(|itm| itm.split_whitespace().collect::<Vec<_>>())
-        .filter(|itm| itm.len() >= 8 && itm[1] == "00000000" && itm[7] == "00000000")
-        .filter(|itm| is_usable(itm[3]))
-        .min_by_key(|itm| itm[6].parse::<u32>().unwrap_or(u32::MAX));
-    if let Some(itm) = route {
-        ret.has_ipv4 = true;
-        ret.interface_name = itm[0].to_string();
-        ret.gateways.push(itm[2].to_string());
-    }
+        .filter(|itm| itm.len() >= 8 && itm[0] != "lo" && is_usable(itm[3]))
+        .map(|itm| Route {
+            is_v6: false,
+            is_default: itm[1] == "00000000" && itm[7] == "00000000",
+            metric: itm[6].parse().unwrap_or(u32::MAX),
+            interface_name: itm[0].to_string(),
+            gateway: itm[2].to_string(),
+        });
 
-    let route = v6
+    let v6 = v6
         .lines()
         .map(|itm| itm.split_whitespace().collect::<Vec<_>>())
-        .filter(|itm| itm.len() >= 10 && itm[1] == "00" && itm[9] != "lo")
-        .filter(|itm| itm[0].chars().all(|c| c == '0') && is_usable(itm[8]))
-        .min_by_key(|itm| u32::from_str_radix(itm[5], 16).unwrap_or(u32::MAX));
-    if let Some(itm) = route {
-        ret.has_ipv6 = true;
-        if ret.interface_name.is_empty() {
-            ret.interface_name = itm[9].to_string();
-        }
-        ret.gateways.push(itm[4].to_string());
-    }
+        .filter(|itm| itm.len() >= 10 && itm[9] != "lo" && is_usable(itm[8]))
+        .map(|itm| Route {
+            is_v6: true,
+            is_default: itm[1] == "00" && itm[0].chars().all(|c| c == '0'),
+            metric: u32::from_str_radix(itm[5], 16).unwrap_or(u32::MAX),
+            interface_name: itm[9].to_string(),
+            gateway: itm[4].to_string(),
+        });
 
-    if !ret.has_ipv4 && !ret.has_ipv6 {
-        let is_local = |name: &str| name == "lo" || name.starts_with("octelium");
-
-        let route = v4
-            .lines()
-            .skip(1)
-            .map(|itm| itm.split_whitespace().collect::<Vec<_>>())
-            .filter(|itm| itm.len() >= 8 && !is_local(itm[0]) && is_usable(itm[3]))
-            .min_by_key(|itm| (itm[6].parse::<u32>().unwrap_or(u32::MAX), itm[0]));
-        if let Some(itm) = route {
-            ret.has_ipv4 = true;
-            ret.interface_name = itm[0].to_string();
-        }
-    }
-
-    ret.is_satisfied = ret.has_ipv4 || ret.has_ipv6;
-    ret
+    v4.chain(v6).collect()
 }
 
 #[cfg(test)]
@@ -353,7 +391,57 @@ mod tests {
     }
 
     #[test]
+    fn test_get_path() {
+        let get_route = |is_v6, is_default, metric, interface_name: &str, gateway: &str| Route {
+            is_v6,
+            is_default,
+            metric,
+            interface_name: interface_name.to_string(),
+            gateway: gateway.to_string(),
+        };
+
+        let routes = [
+            get_route(false, true, 50, "Wi-Fi", "192.168.1.1"),
+            get_route(false, true, 25, "Ethernet", "10.0.0.1"),
+            get_route(false, false, 1, "Ethernet 2", "0.0.0.0"),
+            get_route(true, true, 25, "Ethernet", "fe80::1"),
+        ];
+
+        assert_eq!(
+            get_path(&routes),
+            NetworkPath {
+                is_satisfied: true,
+                interface_name: "Ethernet".to_string(),
+                gateways: vec!["10.0.0.1".to_string(), "fe80::1".to_string()],
+                has_ipv4: true,
+                has_ipv6: true,
+            }
+        );
+
+        assert_eq!(
+            get_path(&routes[2..3]),
+            NetworkPath {
+                is_satisfied: true,
+                interface_name: "Ethernet 2".to_string(),
+                has_ipv4: true,
+                ..Default::default()
+            }
+        );
+
+        assert_eq!(
+            get_path(&[
+                get_route(false, false, 1, "octelium-abcdef", "0.0.0.0"),
+                get_route(true, false, 1, "Ethernet", "::"),
+            ]),
+            NetworkPath::default()
+        );
+        assert_eq!(get_path(&[]), NetworkPath::default());
+    }
+
+    #[test]
     fn test_parse_routes() {
+        let parse_routes = |v4: &str, v6: &str| get_path(&parse_routes(v4, v6));
+
         let v4 =
             "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n\
             wlan0\t00000000\t0101A8C0\t0003\t0\t0\t600\t00000000\t0\t0\t0\n\

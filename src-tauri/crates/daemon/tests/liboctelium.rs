@@ -1,7 +1,8 @@
-#![cfg(unix)]
+#![cfg(any(unix, windows))]
 
 #[path = "../../client/tests/common/mod.rs"]
 mod common;
+mod ipc;
 
 use std::io;
 use std::net::UdpSocket;
@@ -30,10 +31,10 @@ use octelium_client::api::daemonv1::{
 use octelium_client::api::metav1::DualStackNetwork;
 use octelium_client::api::userv1::{gateway, Dns, Gateway};
 use octelium_client::liboctelium::{LibOctelium, Library, Platform};
-use octelium_daemon::{Opts, OwnerPolicy};
+use octelium_daemon::{Opts, OwnerPolicy, User};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
-use tonic::transport::{Channel, Endpoint};
+use tonic::transport::Channel;
 
 const TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -136,7 +137,7 @@ async fn get_connection(c: &mut MainServiceClient<Channel>) -> ConnectionStatus 
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "requires root and liboctelium. It is supposed to run within a dedicated network namespace on Linux"]
+#[ignore = "requires root or an administrator and liboctelium. It is supposed to run within a dedicated network namespace on Linux"]
 async fn test_liboctelium() {
     #[cfg(target_os = "linux")]
     for args in [
@@ -188,13 +189,13 @@ async fn test_liboctelium() {
     }
 
     let dir = tempfile::tempdir().unwrap();
-    let address = dir.path().join("daemon.sock");
+    let address = ipc::get_address(dir.path());
     let cancel = CancellationToken::new();
     let task = tokio::spawn(octelium_daemon::run(
         Opts {
             listen_address: address.clone(),
             state_dir: dir.path().join("state"),
-            owner_id: None,
+            owner: Some(User::current().unwrap()),
             owner_policy: OwnerPolicy::LoginSession,
             version: String::new(),
             channels: cluster.channels(),
@@ -205,13 +206,7 @@ async fn test_liboctelium() {
         },
         cancel.clone(),
     ));
-    wait_for(|| std::os::unix::net::UnixStream::connect(&address).ok()).await;
-
-    let mut c = MainServiceClient::new(
-        Endpoint::from_shared(format!("unix:{}", address.display()))
-            .unwrap()
-            .connect_lazy(),
-    );
+    let mut c = ipc::wait_client(&address).await;
 
     let op = c
         .authenticate(AuthenticateRequest {
@@ -238,7 +233,11 @@ async fn test_liboctelium() {
 
     let conn = get_connection(&mut c).await;
     assert_eq!(conn.state(), ConnState::Connected);
-    assert!(!conn.device_name.is_empty());
+    if cfg!(target_os = "macos") {
+        assert!(conn.device_name.starts_with("utun"));
+    } else {
+        assert!(conn.device_name.starts_with("octelium-"));
+    }
     assert_eq!(conn.mtu, 1300);
     assert_eq!(conn.addresses[0].v4, "10.200.0.2/32");
 

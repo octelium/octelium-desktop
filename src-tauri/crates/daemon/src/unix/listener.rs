@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use octelium_client::error::{Error, Result};
 use tokio::net::{UnixListener, UnixStream};
+use tokio_stream::wrappers::UnixListenerStream;
 
 const DIAL_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -37,8 +38,8 @@ impl Listener {
         Ok(Self { lis, lock })
     }
 
-    pub fn into_parts(self) -> (UnixListener, File) {
-        (self.lis, self.lock)
+    pub fn into_incoming(self) -> (UnixListenerStream, File) {
+        (UnixListenerStream::new(self.lis), self.lock)
     }
 }
 

@@ -25,6 +25,11 @@ const hostTargets = {
   "win32:arm64": "aarch64-pc-windows-msvc",
 };
 
+const wintun = {
+  url: "https://www.wintun.net/builds/wintun-0.14.1.zip",
+  checksum: "07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51",
+};
+
 function getFlag(name) {
   const index = process.argv.indexOf(name);
   return index === -1 ? undefined : process.argv[index + 1];
@@ -40,6 +45,43 @@ function run(command, args, env) {
   }
 }
 
+function getBash() {
+  if (process.platform !== "win32") {
+    return "bash";
+  }
+
+  const ret = spawnSync("git", ["--exec-path"], { encoding: "utf8" });
+  if (ret.status !== 0) {
+    throw ret.error ?? new Error("Could not find Git for Windows");
+  }
+  return resolve(ret.stdout.trim(), "../../../bin/bash.exe");
+}
+
+async function prepareWintun(arch, outputDir) {
+  const temporaryDir = await mkdtemp(join(tmpdir(), "octelium-wintun-"));
+
+  try {
+    const response = await globalThis.fetch(wintun.url, { redirect: "follow" });
+    if (!response.ok) {
+      throw new Error(`Could not download ${wintun.url}: ${response.status}`);
+    }
+
+    const archive = Buffer.from(await response.arrayBuffer());
+    if (createHash("sha256").update(archive).digest("hex") !== wintun.checksum) {
+      throw new Error("SHA-256 verification failed for Wintun");
+    }
+
+    const archivePath = join(temporaryDir, "wintun.zip");
+    await writeFile(archivePath, archive);
+    run(join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe"), [
+      "-xf", archivePath, "-C", temporaryDir,
+    ]);
+    await copyFile(join(temporaryDir, "wintun/bin", arch, "wintun.dll"), join(outputDir, "wintun.dll"));
+  } finally {
+    await rm(temporaryDir, { recursive: true, force: true });
+  }
+}
+
 const target = getFlag("--target") ?? hostTargets[`${process.platform}:${process.arch}`];
 const platform = targets[target];
 
@@ -51,8 +93,8 @@ const engine = getFlag("--engine") ?? (platform.os === "darwin" ? "liboctelium" 
 if (!["liboctelium", "daemon"].includes(engine)) {
   throw new Error(`Unsupported engine: ${engine}`);
 }
-if (engine === "liboctelium" && platform.os === "windows") {
-  throw new Error("liboctelium does not support Windows yet. Use --engine daemon instead");
+if (engine === "liboctelium" && platform.os === "windows" && process.platform !== "win32") {
+  throw new Error("liboctelium can only be built for Windows on Windows");
 }
 
 const outputDir = resolve("src-tauri/binaries");
@@ -63,16 +105,22 @@ if (engine === "liboctelium") {
   const { version } = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
 
   await mkdir(outputDir, { recursive: true });
-  run("bash", ["scripts/build-liboctelium.sh", target]);
+  if (platform.os === "windows") {
+    await prepareWintun(platform.arch, outputDir);
+  }
+  run(getBash(), ["scripts/build-liboctelium.sh", target]);
   run("cargo", [
     "build", "--release", "--locked",
     "--manifest-path", "src-tauri/Cargo.toml",
     "--package", "octelium-daemon",
     "--target", target,
+    ...(platform.os === "windows"
+      ? ["--config", `target.${target}.rustflags=['-C', 'target-feature=+crt-static']`]
+      : []),
   ], { OCTELIUM_DESKTOP_VERSION: version });
 
   await copyFile(
-    join("src-tauri/target", target, "release/octelium-desktop-daemon"),
+    join("src-tauri/target", target, `release/octelium-desktop-daemon${platform.extension}`),
     sidecarPath,
   );
   await chmod(sidecarPath, 0o755);

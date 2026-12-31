@@ -48,6 +48,9 @@ for target in "$@"; do
     *-unknown-linux-gnu)
       NAME="liboctelium.so"
       ;;
+    *-pc-windows-msvc)
+      NAME="octelium.dll"
+      ;;
     *)
       echo "Unsupported target: ${target}" >&2
       exit 1
@@ -55,8 +58,10 @@ for target in "$@"; do
   esac
 
   echo "Building liboctelium for ${target}"
-  cargo build --locked --release --lib --target "${target}" \
-    --manifest-path "${SOURCE_DIR}/Cargo.toml" --target-dir "${SOURCE_DIR}/target"
+  (
+    cd "${SOURCE_DIR}"
+    cargo build --locked --release --lib --target "${target}" --target-dir "${SOURCE_DIR}/target"
+  )
   LIBS+=("${SOURCE_DIR}/target/${target}/release/${NAME}")
 done
 

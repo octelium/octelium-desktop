@@ -23,9 +23,6 @@ fn get_engine(os: &str) -> &'static str {
     match engines[..] {
         [] if os == "macos" => "liboctelium",
         [] => "daemon",
-        ["liboctelium"] if os == "windows" => {
-            panic!("liboctelium does not support Windows yet. Use the \"daemon\" feature instead")
-        }
         [engine] => engine,
         _ => panic!("The \"liboctelium\" and \"daemon\" features cannot be both enabled"),
     }

@@ -1,13 +1,17 @@
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod args;
+#[cfg(any(unix, windows))]
+mod run;
+#[cfg(windows)]
+mod service;
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 const VERSION: &str = match option_env!("OCTELIUM_DESKTOP_VERSION") {
     Some(ret) => ret,
     None => env!("CARGO_PKG_VERSION"),
 };
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 fn main() -> std::process::ExitCode {
     use std::process::ExitCode;
 
@@ -29,18 +33,19 @@ fn main() -> std::process::ExitCode {
         }
     };
 
-    env_logger::Builder::new()
-        .filter_level(if args.is_debug {
-            log::LevelFilter::Debug
-        } else {
-            log::LevelFilter::Info
-        })
-        .filter_module("h2", log::LevelFilter::Warn)
-        .filter_module("hyper", log::LevelFilter::Warn)
-        .filter_module("tower", log::LevelFilter::Warn)
-        .init();
+    #[cfg(windows)]
+    let args = match service::run(args) {
+        Ok(None) => return ExitCode::SUCCESS,
+        Ok(Some(ret)) => ret,
+        Err(err) => {
+            eprintln!("Could not run the daemon service: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
 
-    if let Err(err) = run(args) {
+    run::init_logger(args.is_debug, None);
+
+    if let Err(err) = run::run(args, Default::default()) {
         log::error!("Could not run the daemon: {err}");
         return ExitCode::FAILURE;
     }
@@ -48,63 +53,7 @@ fn main() -> std::process::ExitCode {
     ExitCode::SUCCESS
 }
 
-#[cfg(unix)]
-fn run(args: args::Args) -> Result<(), Box<dyn std::error::Error>> {
-    use std::sync::Arc;
-
-    use octelium_client::cluster::get_channel_factory;
-    use octelium_client::liboctelium::{get_library_path, LibOctelium, Library, Platform};
-    use tokio::signal::unix::{signal, SignalKind};
-    use tokio_util::sync::CancellationToken;
-
-    let lib_path = match args.lib {
-        Some(ret) => ret,
-        None => get_library_path(&std::env::current_exe()?.canonicalize()?)
-            .ok_or("Could not find liboctelium")?,
-    };
-    let lib = Library::open(&lib_path)?;
-    log::info!("Using liboctelium {}", lib.version());
-
-    let opts = octelium_daemon::Opts {
-        listen_address: args
-            .listen
-            .unwrap_or_else(octelium_daemon::get_default_address),
-        state_dir: args
-            .state_dir
-            .unwrap_or_else(octelium_daemon::get_default_state_dir),
-        owner_id: args.owner,
-        owner_policy: args.owner_policy,
-        version: VERSION.to_string(),
-        channels: get_channel_factory(format!("octelium-desktop-daemon/{VERSION}")),
-        tunnels: Arc::new(LibOctelium {
-            lib,
-            platform: Platform::Native,
-        }),
-    };
-
-    let runtime = tokio::runtime::Runtime::new()?;
-
-    runtime.block_on(async move {
-        let mut sigint = signal(SignalKind::interrupt())?;
-        let mut sigterm = signal(SignalKind::terminate())?;
-
-        let cancel = CancellationToken::new();
-        let guard = cancel.clone();
-        tokio::spawn(async move {
-            tokio::select! {
-                _ = sigint.recv() => {}
-                _ = sigterm.recv() => {}
-            }
-            guard.cancel();
-        });
-
-        octelium_daemon::run(opts, cancel).await?;
-
-        Ok(())
-    })
-}
-
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 fn main() {
     eprintln!("The Octelium desktop daemon is not supported by this platform");
     std::process::exit(1);

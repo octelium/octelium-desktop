@@ -22,6 +22,8 @@ pub mod session;
 pub mod spec;
 pub mod tunnel;
 pub mod vpn;
+#[cfg(windows)]
+pub mod windows;
 
 pub use client::{Client, ClientOpts};
 pub use error::Error;

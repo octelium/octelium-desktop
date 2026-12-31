@@ -39,7 +39,7 @@ The application is built with one of two engines:
 | `liboctelium` | macOS | [liboctelium](https://github.com/octelium/liboctelium), through a network extension or through `octelium-desktop-daemon` |
 | `daemon` | Linux, Windows | `octelium daemon` of the [Octelium CLI](https://github.com/octelium/octelium) |
 
-Set the engine explicitly with a Cargo feature. liboctelium currently supports macOS and Linux.
+Set the engine explicitly with a Cargo feature. liboctelium supports macOS, Linux and Windows 10 and later.
 
 ```bash
 npm run tauri build -- --no-bundle --features daemon
@@ -56,6 +56,24 @@ sudo "src-tauri/target/release/bundle/macos/Octelium Desktop.app/Contents/MacOS/
 ```
 
 Use `npm run sidecar -- --engine daemon`, `--features daemon` and `src-tauri/tauri.bundle.conf.json` in order to bundle `octelium daemon` instead.
+
+### Run on Windows with liboctelium
+
+The Windows application uses `octelium daemon` by default. The `liboctelium` engine requires the liboctelium repository at `..\liboctelium`, or at `LIBOCTELIUM_SOURCE_DIR`, and [Git for Windows](https://gitforwindows.org).
+
+```powershell
+npm run sidecar -- --engine liboctelium
+npm run tauri build -- --features liboctelium --config src-tauri/tauri.windows.liboctelium.conf.json
+```
+
+The installers register `octelium-desktop-daemon` as the `OcteliumDaemon` service. In order to run it without installing it, stop the service, then run the daemon from an elevated terminal. Use `npm run tauri dev -- --features liboctelium` for the application itself.
+
+```powershell
+$target = (rustc --print host-tuple)
+& "src-tauri\binaries\octelium-desktop-daemon-$target.exe" daemon --homedir "$env:LOCALAPPDATA\octelium-daemon" --debug
+```
+
+The daemon listens at `\\.\pipe\octelium-daemon`. The state of the service is in `%ProgramData%\Octelium Desktop\daemon-state\liboctelium`, which is only accessible to administrators, along with its log `daemon.log`. The credentials are encrypted with a key that is protected by the Data Protection API (DPAPI) of the Windows account of the daemon, hence the state of the service cannot be used by a daemon that runs from a terminal and vice versa.
 
 ### Update liboctelium
 

@@ -19,7 +19,7 @@
 
 use std::ffi::{c_char, c_void};
 
-pub const OCTELIUM_ABI_VERSION_MAJOR: u32 = 4;
+pub const OCTELIUM_ABI_VERSION_MAJOR: u32 = 5;
 pub const OCTELIUM_ABI_VERSION_MINOR: u32 = 0;
 pub const OCTELIUM_ABI_VERSION: u32 =
     (OCTELIUM_ABI_VERSION_MAJOR << 16) | OCTELIUM_ABI_VERSION_MINOR;
@@ -242,7 +242,7 @@ pub type octelium_event_fn = unsafe extern "C" fn(ctx: *mut c_void, event: *cons
 pub type octelium_request_fn =
     unsafe extern "C" fn(ctx: *mut c_void, request_id: u64, request: *const octelium_request_t);
 
-pub type octelium_protect_socket_fn = unsafe extern "C" fn(ctx: *mut c_void, fd: i32) -> i32;
+pub type octelium_protect_socket_fn = unsafe extern "C" fn(ctx: *mut c_void, socket: isize) -> i32;
 
 pub type octelium_read_packets_fn = unsafe extern "C" fn(ctx: *mut c_void);
 
@@ -293,3 +293,5 @@ pub type octelium_tunnel_get_stats_fn =
     unsafe extern "C" fn(tunnel: u64, stats: *mut octelium_stats_t) -> i32;
 
 pub type octelium_tunnel_free_fn = unsafe extern "C" fn(tunnel: u64);
+
+pub type octelium_cleanup_fn = unsafe extern "C" fn() -> i32;

@@ -357,7 +357,7 @@ fn new_cluster_channel(domain: &str, user_agent: &str) -> Result<Channel, Error>
 }
 
 #[cfg(not(windows))]
-fn new_daemon_channel(address: &str, user_agent: &str) -> Result<Channel, Error> {
+pub fn new_daemon_channel(address: &str, user_agent: &str) -> Result<Channel, Error> {
     let ret = Endpoint::from_shared(daemon::get_unix_endpoint(address))
         .map_err(|err| Error::invalid_argument(err.to_string()))?
         .user_agent(user_agent.to_string())
@@ -369,9 +369,8 @@ fn new_daemon_channel(address: &str, user_agent: &str) -> Result<Channel, Error>
 }
 
 #[cfg(windows)]
-fn new_daemon_channel(address: &str, user_agent: &str) -> Result<Channel, Error> {
+pub fn new_daemon_channel(address: &str, user_agent: &str) -> Result<Channel, Error> {
     use hyper_util::rt::TokioIo;
-    use tokio::net::windows::named_pipe::ClientOptions;
 
     let address = address.to_string();
 
@@ -381,10 +380,7 @@ fn new_daemon_channel(address: &str, user_agent: &str) -> Result<Channel, Error>
         .connect_timeout(CONNECT_TIMEOUT)
         .connect_with_connector_lazy(tower::service_fn(move |_: http::Uri| {
             let address = address.clone();
-            async move {
-                let ret = ClientOptions::new().open(address.as_str())?;
-                Ok::<_, std::io::Error>(TokioIo::new(ret))
-            }
+            async move { daemon::open_pipe(&address).await.map(TokioIo::new) }
         }));
 
     Ok(ret)

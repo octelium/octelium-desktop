@@ -41,6 +41,7 @@ pub struct Library {
     tunnel_complete_request: octelium_tunnel_complete_request_fn,
     tunnel_send_packets: octelium_tunnel_send_packets_fn,
     tunnel_free: octelium_tunnel_free_fn,
+    cleanup: octelium_cleanup_fn,
     _lib: libloading::Library,
 }
 
@@ -77,6 +78,7 @@ impl Library {
                     .get(b"octelium_tunnel_send_packets\0")
                     .map_err(get_err)?,
                 tunnel_free: *lib.get(b"octelium_tunnel_free\0").map_err(get_err)?,
+                cleanup: *lib.get(b"octelium_cleanup\0").map_err(get_err)?,
                 _lib: lib,
             }))
         }
@@ -84,6 +86,10 @@ impl Library {
 
     pub fn version(&self) -> &str {
         &self.version
+    }
+
+    pub fn cleanup(&self) -> std::result::Result<(), TunnelError> {
+        self.check(unsafe { (self.cleanup)() })
     }
 
     fn check(&self, code: i32) -> std::result::Result<(), TunnelError> {
@@ -184,7 +190,7 @@ impl TunnelFactory for LibOctelium {
 }
 
 fn get_device_name(domain: &str) -> Option<String> {
-    if !cfg!(target_os = "linux") {
+    if cfg!(target_os = "macos") {
         return None;
     }
 
@@ -770,6 +776,18 @@ mod tests {
             assert_eq!(wg.keepalive_seconds, 25);
             assert_eq!(wg.use_preshared_key, 1);
         });
+    }
+
+    #[test]
+    fn test_get_device_name() {
+        let ret = get_device_name("example.com");
+        assert_eq!(ret.is_none(), cfg!(target_os = "macos"));
+
+        if let Some(ret) = ret {
+            assert_eq!(ret.len(), "octelium-".len() + 6);
+            assert!(crate::network::is_tunnel(&ret));
+            assert_ne!(get_device_name("example.org"), Some(ret));
+        }
     }
 
     #[test]

@@ -1,9 +1,11 @@
-#![cfg(unix)]
+#![cfg(any(unix, windows))]
 
-mod listener;
 mod owner;
+#[cfg_attr(unix, path = "unix/mod.rs")]
+#[cfg_attr(windows, path = "windows/mod.rs")]
+mod platform;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,27 +14,21 @@ use octelium_client::cluster::ChannelFactory;
 use octelium_client::error::{Error, Result};
 use octelium_client::service::ClientService;
 use octelium_client::tunnel::TunnelFactory;
-use tokio_stream::wrappers::UnixListenerStream;
 use tokio_util::sync::CancellationToken;
 use tonic::transport::Server;
 
 pub use owner::OwnerPolicy;
+pub use platform::{create_private_dir, User};
 
-use listener::Listener;
 use owner::Owner;
+use platform::Listener;
 
-const DEFAULT_SOCKET_PATH: &str = "/var/run/octelium/daemon.sock";
 const GRACEFUL_STOP_TIMEOUT: Duration = Duration::from_secs(5);
-
-#[cfg(target_os = "macos")]
-const DEFAULT_STATE_DIR: &str = "/Library/Application Support/Octelium Desktop/daemon-state";
-#[cfg(not(target_os = "macos"))]
-const DEFAULT_STATE_DIR: &str = "/var/lib/octelium-desktop";
 
 pub struct Opts {
     pub listen_address: PathBuf,
     pub state_dir: PathBuf,
-    pub owner_id: Option<u32>,
+    pub owner: Option<User>,
     pub owner_policy: OwnerPolicy,
     pub version: String,
     pub channels: ChannelFactory,
@@ -40,15 +36,17 @@ pub struct Opts {
 }
 
 pub fn get_default_address() -> PathBuf {
-    get_env("OCTELIUM_DAEMON_SOCKET").unwrap_or_else(|| DEFAULT_SOCKET_PATH.into())
+    get_env("OCTELIUM_DAEMON_SOCKET").unwrap_or_else(|| platform::DEFAULT_ADDRESS.into())
 }
 
 pub fn get_default_state_dir() -> PathBuf {
     get_env("OCTELIUM_DAEMON_STATE_DIR").unwrap_or_else(|| {
-        get_env("OCTELIUM_HOME")
-            .unwrap_or_else(|| DEFAULT_STATE_DIR.into())
-            .join("liboctelium")
+        get_state_dir(&get_env("OCTELIUM_HOME").unwrap_or_else(platform::get_default_home_dir))
     })
+}
+
+pub fn get_state_dir(home_dir: &Path) -> PathBuf {
+    home_dir.join("liboctelium")
 }
 
 fn get_env(name: &str) -> Option<PathBuf> {
@@ -61,13 +59,13 @@ pub async fn run(opts: Opts, cancel: CancellationToken) -> Result<()> {
     let listener = Listener::new(&opts.listen_address).await?;
 
     let owner = Owner::new(&opts);
-    if let Some(id) = opts.owner_id {
-        owner.bind(id).await?;
+    if let Some(user) = &opts.owner {
+        owner.bind(user).await?;
     }
 
     log::info!("Running the daemon at {}", opts.listen_address.display());
 
-    let (lis, _lock) = listener.into_parts();
+    let (incoming, _guard) = listener.into_incoming();
     let server_cancel = CancellationToken::new();
     let server = tokio::spawn({
         let server_cancel = server_cancel.clone();
@@ -76,10 +74,7 @@ pub async fn run(opts: Opts, cancel: CancellationToken) -> Result<()> {
         async move {
             Server::builder()
                 .add_service(MainServiceServer::new(svc))
-                .serve_with_incoming_shutdown(
-                    UnixListenerStream::new(lis),
-                    server_cancel.cancelled(),
-                )
+                .serve_with_incoming_shutdown(incoming, server_cancel.cancelled())
                 .await
         }
     });

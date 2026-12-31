@@ -31,6 +31,7 @@ jobs:
           - os: macos-latest
             other_engine: daemon
           - os: windows-latest
+            other_engine: liboctelium
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -78,6 +79,12 @@ jobs:
             target: x86_64-apple-darwin
           - os: macos-26
             target: aarch64-apple-darwin
+          - os: windows-2022
+            target: x86_64-pc-windows-msvc
+          - os: windows-2025
+            target: x86_64-pc-windows-msvc
+          - os: windows-11-arm
+            target: aarch64-pc-windows-msvc
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
@@ -103,9 +110,18 @@ jobs:
             src-tauri
             liboctelium-source
       - name: Build liboctelium
+        if: runner.os != 'Windows'
         env:
           LIBOCTELIUM_SOURCE_DIR: ${{ github.workspace }}/liboctelium-source
         run: ./scripts/build-liboctelium.sh "${{ matrix.target }}"
+      - name: Build liboctelium and the daemon
+        if: runner.os == 'Windows'
+        env:
+          LIBOCTELIUM_SOURCE_DIR: ${{ github.workspace }}/liboctelium-source
+        shell: pwsh
+        run: |
+          node scripts/prepare-sidecar.mjs --engine liboctelium --target "${{ matrix.target }}"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Connect through the daemon on macOS
         if: runner.os == 'macOS'
         shell: bash
@@ -126,6 +142,18 @@ jobs:
           cargo test --locked --package octelium-daemon --test liboctelium --no-run
           unshare -rn cargo test --locked --package octelium-daemon --test liboctelium -- --ignored --nocapture
         working-directory: src-tauri
+      - name: Connect through the daemon on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:OCTELIUM_LIB = Join-Path $env:GITHUB_WORKSPACE "src-tauri\binaries\octelium.dll"
+          cargo test --locked --package octelium-daemon --test liboctelium -- --ignored --nocapture
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        working-directory: src-tauri
+      - name: Run the daemon as a Windows service
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/test-windows-service.ps1 -Target "${{ matrix.target }}"
 
   appstore:
     runs-on: macos-26
