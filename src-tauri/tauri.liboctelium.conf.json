@@ -5,6 +5,11 @@
       "frameworks": ["binaries/liboctelium.dylib"]
     },
     "linux": {
+      "appimage": {
+        "files": {
+          "/usr/lib/octelium-desktop/liboctelium.so": "binaries/liboctelium.so"
+        }
+      },
       "deb": {
         "files": {
           "/usr/lib/octelium-desktop/liboctelium.so": "binaries/liboctelium.so"

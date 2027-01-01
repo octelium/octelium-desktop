@@ -1,11 +1,11 @@
 use crate::api::daemonv1::connection_options::{dns, L3Mode, TunnelMode as TunnelModePb};
-use crate::api::daemonv1::connection_options::{Dns, ImplementationMode};
+use crate::api::daemonv1::connection_options::{Dns, ImplementationMode as ImplementationModePb};
 use crate::api::daemonv1::{connection_status, ConnectionOptions, ConnectionStatus};
 use crate::api::userv1::connect_request::{initialize, Initialize, Type as ConnectRequestType};
 use crate::api::userv1::connect_response::Event;
 use crate::api::userv1::{ConnectRequest, ConnectResponse, ConnectionState};
 use crate::error::{Error, Result};
-use crate::tunnel::{DnsMode, NetworkInfo, TunnelMode};
+use crate::tunnel::{DnsMode, ImplementationMode, NetworkInfo, TunnelMode};
 
 const MIN_MTU: i32 = 576;
 const MIN_IPV6_MTU: i32 = 1280;
@@ -17,6 +17,7 @@ const MAX_LABEL_LEN: usize = 63;
 pub struct ConnectOptions {
     pub l3_mode: initialize::L3Mode,
     pub tunnel_mode: TunnelMode,
+    pub implementation_mode: ImplementationMode,
     pub dns_mode: DnsMode,
     pub mtu: i32,
 }
@@ -52,15 +53,17 @@ pub fn get_connect_options(arg: &ConnectionOptions) -> Result<ConnectOptions> {
         }
     };
 
-    if !matches!(
-        ImplementationMode::try_from(arg.implementation_mode),
-        Ok(ImplementationMode::Unspecified | ImplementationMode::Tun)
-    ) {
-        return Err(Error::invalid_argument(format!(
-            "Unsupported implementationMode by liboctelium: {}",
-            arg.implementation_mode
-        )));
-    }
+    let implementation_mode = match ImplementationModePb::try_from(arg.implementation_mode) {
+        Ok(ImplementationModePb::Unspecified) => ImplementationMode::Default,
+        Ok(ImplementationModePb::Tun) => ImplementationMode::Tun,
+        Ok(ImplementationModePb::Kernel) if cfg!(target_os = "linux") => ImplementationMode::Kernel,
+        _ => {
+            return Err(Error::invalid_argument(format!(
+                "Unsupported implementationMode by liboctelium: {}",
+                arg.implementation_mode
+            )))
+        }
+    };
 
     let mut dns_mode = DnsMode::Default;
     if let Some(itm) = &arg.dns {
@@ -111,6 +114,7 @@ pub fn get_connect_options(arg: &ConnectionOptions) -> Result<ConnectOptions> {
     Ok(ConnectOptions {
         l3_mode,
         tunnel_mode,
+        implementation_mode,
         dns_mode,
         mtu: arg.mtu,
     })
@@ -138,7 +142,13 @@ pub fn set_connection_status(st: &mut ConnectionStatus, conn: &Connection) {
     st.device_name = conn.network.device_name.clone();
     st.mtu = i32::try_from(conn.network.mtu).unwrap_or_default();
     st.addresses = conn.state.addresses.clone();
-    st.set_implementation_mode(ImplementationMode::Tun);
+    st.set_implementation_mode(match conn.network.implementation_mode {
+        ImplementationMode::Kernel => ImplementationModePb::Kernel,
+        ImplementationMode::Default if cfg!(target_os = "linux") => {
+            ImplementationModePb::Unspecified
+        }
+        ImplementationMode::Default | ImplementationMode::Tun => ImplementationModePb::Tun,
+    });
     st.set_tunnel_mode(match conn.opts.tunnel_mode {
         TunnelMode::Quicv0 => TunnelModePb::Quicv0,
         TunnelMode::Wireguard => TunnelModePb::Wireguard,
@@ -266,6 +276,7 @@ mod tests {
             ConnectOptions {
                 l3_mode: initialize::L3Mode::V6,
                 tunnel_mode: TunnelMode::Wireguard,
+                implementation_mode: ImplementationMode::Default,
                 dns_mode: DnsMode::Default,
                 mtu: 0,
             }
@@ -275,7 +286,7 @@ mod tests {
             get_connect_options(&ConnectionOptions {
                 l3_mode: L3Mode::Both as i32,
                 tunnel_mode: TunnelModePb::Quicv0 as i32,
-                implementation_mode: ImplementationMode::Tun as i32,
+                implementation_mode: ImplementationModePb::Tun as i32,
                 dns: Some(Dns {
                     mode: dns::Mode::Full as i32,
                     ..Default::default()
@@ -287,6 +298,7 @@ mod tests {
             ConnectOptions {
                 l3_mode: initialize::L3Mode::Both,
                 tunnel_mode: TunnelMode::Quicv0,
+                implementation_mode: ImplementationMode::Tun,
                 dns_mode: DnsMode::Full,
                 mtu: 1300,
             }
@@ -311,11 +323,11 @@ mod tests {
                 ..Default::default()
             },
             ConnectionOptions {
-                implementation_mode: ImplementationMode::Kernel as i32,
+                implementation_mode: ImplementationModePb::Gvisor as i32,
                 ..Default::default()
             },
             ConnectionOptions {
-                implementation_mode: ImplementationMode::Gvisor as i32,
+                implementation_mode: 100,
                 ..Default::default()
             },
             ConnectionOptions {
@@ -374,6 +386,44 @@ mod tests {
                 ..Default::default()
             });
             assert_eq!(ret.unwrap().mtu, mtu);
+        }
+    }
+
+    #[test]
+    fn test_implementation_mode() {
+        let ret = get_connect_options(&ConnectionOptions {
+            implementation_mode: ImplementationModePb::Kernel as i32,
+            ..Default::default()
+        });
+        if cfg!(target_os = "linux") {
+            assert_eq!(ret.unwrap().implementation_mode, ImplementationMode::Kernel);
+        } else {
+            assert!(ret.is_err());
+        }
+
+        let unknown = if cfg!(target_os = "linux") {
+            ImplementationModePb::Unspecified
+        } else {
+            ImplementationModePb::Tun
+        };
+        for (arg, expected) in [
+            (ImplementationMode::Default, unknown),
+            (ImplementationMode::Kernel, ImplementationModePb::Kernel),
+            (ImplementationMode::Tun, ImplementationModePb::Tun),
+        ] {
+            let mut st = ConnectionStatus::default();
+            set_connection_status(
+                &mut st,
+                &Connection {
+                    state: ConnectionState::default(),
+                    opts: get_connect_options(&ConnectionOptions::default()).unwrap(),
+                    network: NetworkInfo {
+                        implementation_mode: arg,
+                        ..Default::default()
+                    },
+                },
+            );
+            assert_eq!(st.implementation_mode(), expected);
         }
     }
 

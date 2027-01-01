@@ -11,6 +11,10 @@ on:
       macos_engine:
         required: true
         type: string
+      linux_engine:
+        required: false
+        type: string
+        default: daemon
       windows_engine:
         required: false
         type: string
@@ -102,6 +106,11 @@ jobs:
             sudo rpm -U --nodeps "$package"
           fi
           require_active_service
+          if [[ "${{ inputs.linux_engine }}" == "liboctelium" ]]; then
+            test -f /usr/lib/octelium-desktop/liboctelium.so
+            sudo journalctl --no-pager -u octelium-desktop-daemon.service > daemon-log
+            grep -Fq "Using liboctelium" daemon-log
+          fi
           if [[ "${{ matrix.package }}" == "deb" ]]; then
             sudo dpkg -P "$package_name"
           else
@@ -109,6 +118,7 @@ jobs:
           fi
           ! sudo systemctl is-active --quiet octelium-desktop-daemon.service
           test ! -e /usr/bin/octelium-desktop-daemon
+          test ! -e /usr/lib/octelium-desktop/liboctelium.so
           test ! -e /usr/lib/systemd/system/octelium-desktop-daemon.service
       - name: Validate Arch Linux package
         if: matrix.package == 'archlinux'
@@ -127,6 +137,9 @@ jobs:
           grep -Fxq usr/bin/octelium-desktop package-files
           grep -Fxq usr/bin/octelium-desktop-daemon package-files
           grep -Fxq usr/lib/systemd/system/octelium-desktop-daemon.service package-files
+          if [[ "${{ inputs.linux_engine }}" == "liboctelium" ]]; then
+            grep -Fxq usr/lib/octelium-desktop/liboctelium.so package-files
+          fi
           bsdtar -xOf "$package" .PKGINFO > package-info
           grep -Fxq 'pkgname = octelium-desktop' package-info
           grep -Fxq 'arch = ${{ matrix.package_arch }}' package-info

@@ -40,10 +40,10 @@ const DAEMON_SETTINGS = [
   "Published Services",
 ];
 
-const render = (engine: AppEngine) => {
+const render = (engine: AppEngine, platform = "macos") => {
   vi.mocked(useAppInfo).mockReturnValue({
     version: "1.2.3",
-    platform: "macos",
+    platform,
     arch: "aarch64",
     engine,
     backend: "daemon",
@@ -82,6 +82,35 @@ test("Domain settings hide the options that liboctelium does not support", () =>
   for (const title of ["Auto connect", "Tunnel mode", "DNS", "IP mode", "MTU"]) {
     expect(markup).toContain(title);
   }
+});
+
+test("Domain settings show the implementation modes of liboctelium on Linux", () => {
+  const title = "Some saved settings are not supported";
+  const setMode = (implementationMode: ConnectionOptions_ImplementationMode) =>
+    vi.mocked(useDomainState).mockReturnValue(
+      DomainState.create({
+        domain: "example.com",
+        settings: {
+          domain: "example.com",
+          connectionOptions: ConnectionOptions.create({ implementationMode }),
+        },
+      }),
+    );
+
+  setMode(ConnectionOptions_ImplementationMode.KERNEL);
+  const markup = render("liboctelium", "linux");
+  expect(markup).toContain("Implementation mode");
+  expect(markup).not.toContain(title);
+  for (const itm of DAEMON_SETTINGS.slice(1)) {
+    expect(markup).not.toContain(itm);
+  }
+  expect(render("liboctelium", "windows")).toContain(title);
+
+  setMode(ConnectionOptions_ImplementationMode.TUN);
+  expect(render("liboctelium", "linux")).not.toContain(title);
+
+  setMode(ConnectionOptions_ImplementationMode.GVISOR);
+  expect(render("liboctelium", "linux")).toContain(title);
 });
 
 test("Domain settings show the saved options that liboctelium does not support", () => {

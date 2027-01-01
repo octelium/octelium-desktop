@@ -11,7 +11,9 @@ use octelium_client::api::daemonv1::authenticate_request::{
     Assertion, AuthenticationToken, Browser, Type as AuthenticateType,
 };
 use octelium_client::api::daemonv1::authentication_status::State as AuthState;
-use octelium_client::api::daemonv1::connection_options::L3Mode;
+use octelium_client::api::daemonv1::connection_options::{
+    ImplementationMode as ImplementationModePb, L3Mode,
+};
 use octelium_client::api::daemonv1::connection_status::State as ConnState;
 use octelium_client::api::daemonv1::error::Code as ErrorCode;
 use octelium_client::api::daemonv1::operation::State as OperationState;
@@ -28,8 +30,8 @@ use octelium_client::error::Result;
 use octelium_client::network::NetworkState;
 use octelium_client::spec::TunnelSpec;
 use octelium_client::tunnel::{
-    NetworkConfig, NetworkInfo, PacketHandler, TunnelError, TunnelErrorCode, TunnelHost,
-    TunnelRequest, TunnelResponse, TunnelState,
+    ImplementationMode, NetworkConfig, NetworkInfo, PacketHandler, TunnelError, TunnelErrorCode,
+    TunnelHost, TunnelRequest, TunnelResponse, TunnelState,
 };
 use octelium_client::{Client, ClientOpts};
 use prost::Message;
@@ -816,6 +818,7 @@ async fn test_tunnel_status() {
 
     let info = NetworkInfo {
         device_name: "octelium-abcdef".to_string(),
+        implementation_mode: ImplementationMode::Kernel,
         mtu: 1280,
         is_dns_configured: true,
     };
@@ -826,9 +829,11 @@ async fn test_tunnel_status() {
             .filter(|itm| itm.code() == ErrorCode::NetworkConfigurationFailed)
     })
     .await;
+    let connection = get_domain(&c).connection.unwrap();
+    assert_eq!(connection.device_name, "octelium-abcdef");
     assert_eq!(
-        get_domain(&c).connection.unwrap().device_name,
-        "octelium-abcdef"
+        connection.implementation_mode(),
+        ImplementationModePb::Kernel
     );
 
     tunnel.handler.on_network(NetworkInfo::default());

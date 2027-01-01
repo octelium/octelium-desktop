@@ -63,6 +63,18 @@ const IMPLEMENTATION_MODES = [
   { value: String(ConnectionOptions_ImplementationMode.GVISOR), label: "gVisor" },
 ];
 
+const getImplementationModes = (isLibOctelium: boolean, platform?: string) => {
+  if (!isLibOctelium) {
+    return IMPLEMENTATION_MODES;
+  }
+
+  return platform === "linux"
+    ? IMPLEMENTATION_MODES.filter(
+        (itm) => itm.value !== String(ConnectionOptions_ImplementationMode.GVISOR),
+      )
+    : [];
+};
+
 const L3_MODES = [
   { value: String(ConnectionOptions_L3Mode.L3_MODE_UNSPECIFIED), label: "Automatic" },
   { value: String(ConnectionOptions_L3Mode.BOTH), label: "Dual stack" },
@@ -331,16 +343,31 @@ const getSettingsError = (settings: DomainSettings): string | undefined => {
   return undefined;
 };
 
-const getUnsupportedOptions = (options: ConnectionOptions): string[] => {
+const isImplementationModeSupported = (
+  arg: ConnectionOptions_ImplementationMode,
+  platform?: string,
+): boolean => {
+  switch (arg) {
+    case ConnectionOptions_ImplementationMode.IMPLEMENTATION_MODE_UNSPECIFIED:
+    case ConnectionOptions_ImplementationMode.TUN:
+      return true;
+    case ConnectionOptions_ImplementationMode.KERNEL:
+      return platform === "linux";
+    default:
+      return false;
+  }
+};
+
+const getUnsupportedOptions = (
+  options: ConnectionOptions,
+  platform?: string,
+): string[] => {
   const serviceOptions = options.serviceOptions;
 
   return [
     {
       label: "Implementation mode",
-      isSet:
-        options.implementationMode !==
-          ConnectionOptions_ImplementationMode.IMPLEMENTATION_MODE_UNSPECIFIED &&
-        options.implementationMode !== ConnectionOptions_ImplementationMode.TUN,
+      isSet: !isImplementationModeSupported(options.implementationMode, platform),
     },
     {
       label: "Local DNS server",
@@ -369,7 +396,12 @@ const DomainSettingsEditor = (props: {
 }) => {
   const { domain, state } = props;
   const [advanced, setAdvanced] = useState(false);
-  const isLibOctelium = useAppInfo()?.engine === "liboctelium";
+  const appInfo = useAppInfo();
+  const isLibOctelium = appInfo?.engine === "liboctelium";
+  const implementationModes = getImplementationModes(
+    isLibOctelium,
+    appInfo?.platform,
+  );
 
   const current = state?.settings;
   const [settings, setSettings] = useState<DomainSettings>(() =>
@@ -407,7 +439,9 @@ const DomainSettingsEditor = (props: {
     });
   };
 
-  const unsupportedOptions = isLibOctelium ? getUnsupportedOptions(options) : [];
+  const unsupportedOptions = isLibOctelium
+    ? getUnsupportedOptions(options, appInfo?.platform)
+    : [];
   const formError = getSettingsError(settings);
   const dirty = !DomainSettings.equals(settings, baseline);
   const blocker = useBlocker(dirty);
@@ -473,8 +507,12 @@ const DomainSettingsEditor = (props: {
               size="xs"
               onClick={() =>
                 setOptions({
-                  implementationMode:
-                    ConnectionOptions_ImplementationMode.IMPLEMENTATION_MODE_UNSPECIFIED,
+                  implementationMode: isImplementationModeSupported(
+                    options.implementationMode,
+                    appInfo?.platform,
+                  )
+                    ? options.implementationMode
+                    : ConnectionOptions_ImplementationMode.IMPLEMENTATION_MODE_UNSPECIFIED,
                   dns: options.dns && {
                     ...options.dns,
                     enableLocalServer: false,
@@ -598,12 +636,12 @@ const DomainSettingsEditor = (props: {
               />
             </SettingRow>
 
-            {!isLibOctelium && (
+            {implementationModes.length > 0 && (
               <SettingRow title="Implementation mode">
                 <Select
                   aria-label="Implementation mode"
                   className="w-[170px]"
-                  data={IMPLEMENTATION_MODES}
+                  data={implementationModes}
                   allowDeselect={false}
                   value={String(options.implementationMode)}
                   onChange={(value) =>

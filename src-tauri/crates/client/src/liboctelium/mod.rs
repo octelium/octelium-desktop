@@ -14,9 +14,9 @@ use crate::api::userv1::Gateway;
 use crate::error::{Error, Result};
 use crate::network::NetworkState;
 use crate::tunnel::{
-    DnsConfig, DnsMode, NetworkConfig, NetworkInfo, Tunnel, TunnelConfig, TunnelError,
-    TunnelErrorCode, TunnelFactory, TunnelHandler, TunnelMode, TunnelRequest, TunnelResponse,
-    TunnelState, TunnelStatus,
+    DnsConfig, DnsMode, ImplementationMode, NetworkConfig, NetworkInfo, Tunnel, TunnelConfig,
+    TunnelError, TunnelErrorCode, TunnelFactory, TunnelHandler, TunnelMode, TunnelRequest,
+    TunnelResponse, TunnelState, TunnelStatus,
 };
 
 #[cfg(target_os = "macos")]
@@ -363,6 +363,11 @@ unsafe extern "C" fn on_event(ctx: *mut c_void, event: *const octelium_event_t) 
         OCTELIUM_EVENT_NETWORK => {
             let info = ev.network_info.as_ref().map(|itm| NetworkInfo {
                 device_name: get_string(itm.device_name),
+                implementation_mode: match itm.implementation_mode {
+                    OCTELIUM_IMPLEMENTATION_MODE_KERNEL => ImplementationMode::Kernel,
+                    OCTELIUM_IMPLEMENTATION_MODE_TUN => ImplementationMode::Tun,
+                    _ => ImplementationMode::Default,
+                },
                 mtu: itm.mtu,
                 is_dns_configured: itm.is_dns_configured != 0,
             });
@@ -633,6 +638,11 @@ fn with_config<T>(arg: &TunnelConfig, f: impl FnOnce(&octelium_config_t) -> T) -
             TunnelMode::Wireguard => OCTELIUM_TUNNEL_MODE_WIREGUARD,
             TunnelMode::Quicv0 => OCTELIUM_TUNNEL_MODE_QUICV0,
         },
+        implementation_mode: match arg.implementation_mode {
+            ImplementationMode::Default => OCTELIUM_IMPLEMENTATION_MODE_DEFAULT,
+            ImplementationMode::Kernel => OCTELIUM_IMPLEMENTATION_MODE_KERNEL,
+            ImplementationMode::Tun => OCTELIUM_IMPLEMENTATION_MODE_TUN,
+        },
         dns_mode: match arg.dns_mode {
             DnsMode::Default => OCTELIUM_DNS_MODE_DEFAULT,
             DnsMode::Disabled => OCTELIUM_DNS_MODE_DISABLED,
@@ -714,6 +724,7 @@ mod tests {
                 ..Default::default()
             },
             tunnel_mode: TunnelMode::Quicv0,
+            implementation_mode: ImplementationMode::Kernel,
             dns_mode: DnsMode::Full,
             mtu: 1300,
         }
@@ -757,6 +768,10 @@ mod tests {
 
             let prefs = &*cfg.preferences;
             assert_eq!(prefs.tunnel_mode, OCTELIUM_TUNNEL_MODE_QUICV0);
+            assert_eq!(
+                prefs.implementation_mode,
+                OCTELIUM_IMPLEMENTATION_MODE_KERNEL
+            );
             assert_eq!(prefs.dns_mode, OCTELIUM_DNS_MODE_FULL);
             assert_eq!(prefs.mtu, 1300);
 

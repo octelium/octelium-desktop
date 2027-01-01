@@ -22,11 +22,12 @@ use gotatun::x25519::{PublicKey, StaticSecret};
 use octelium_client::api::daemonv1::authenticate_request::{
     AuthenticationToken, Type as AuthenticateType,
 };
+use octelium_client::api::daemonv1::connection_options::ImplementationMode;
 use octelium_client::api::daemonv1::connection_status::State as ConnState;
 use octelium_client::api::daemonv1::main_service_client::MainServiceClient;
 use octelium_client::api::daemonv1::{
-    AuthenticateRequest, ConnectRequest, ConnectionStatus, DisconnectRequest, GetOperationRequest,
-    GetStatusRequest, Operation,
+    AuthenticateRequest, ConnectRequest, ConnectionOptions, ConnectionStatus, DisconnectRequest,
+    GetOperationRequest, GetStatusRequest, Operation,
 };
 use octelium_client::api::metav1::DualStackNetwork;
 use octelium_client::api::userv1::{gateway, Dns, Gateway};
@@ -222,63 +223,78 @@ async fn test_liboctelium() {
         .into_inner();
     wait_op(&mut c, op).await;
 
-    let op = c
-        .connect(ConnectRequest {
-            domain: DOMAIN.to_string(),
-            options: None,
-        })
-        .await
-        .unwrap()
-        .into_inner();
-    wait_op(&mut c, op).await;
-
-    let conn = get_connection(&mut c).await;
-    assert_eq!(conn.state(), ConnState::Connected);
-    if cfg!(target_os = "macos") {
-        assert!(conn.device_name.starts_with("utun"));
+    let modes = if cfg!(target_os = "linux") {
+        vec![
+            (ImplementationMode::Unspecified, ImplementationMode::Kernel),
+            (ImplementationMode::Tun, ImplementationMode::Tun),
+        ]
     } else {
-        assert!(conn.device_name.starts_with("octelium-"));
-    }
-    assert_eq!(conn.mtu, 1300);
-    assert_eq!(conn.addresses[0].v4, "10.200.0.2/32");
+        vec![(ImplementationMode::Unspecified, ImplementationMode::Tun)]
+    };
 
-    let sock = UdpSocket::bind("10.200.0.2:0").unwrap();
-    let pkt = tokio::time::timeout(TIMEOUT, async {
-        loop {
-            sock.send_to(b"hello", "10.100.1.1:5353").unwrap();
-
-            let ret = tokio::time::timeout(Duration::from_millis(500), async {
-                loop {
-                    let pkt = gw.rx.recv().await.unwrap();
-                    if pkt.ends_with(b"hello") {
-                        return pkt;
-                    }
-                }
+    for (implementation_mode, expected) in modes {
+        let op = c
+            .connect(ConnectRequest {
+                domain: DOMAIN.to_string(),
+                options: Some(ConnectionOptions {
+                    implementation_mode: implementation_mode as i32,
+                    ..Default::default()
+                }),
             })
-            .await;
-            if let Ok(ret) = ret {
-                return ret;
-            }
-        }
-    })
-    .await
-    .unwrap();
-    assert_eq!(&pkt[12..16], &[10, 200, 0, 2]);
-    assert_eq!(&pkt[16..20], &[10, 100, 1, 1]);
+            .await
+            .unwrap()
+            .into_inner();
+        wait_op(&mut c, op).await;
 
-    let op = c
-        .disconnect(DisconnectRequest {
-            domain: DOMAIN.to_string(),
+        let conn = get_connection(&mut c).await;
+        assert_eq!(conn.state(), ConnState::Connected);
+        if cfg!(target_os = "macos") {
+            assert!(conn.device_name.starts_with("utun"));
+        } else {
+            assert!(conn.device_name.starts_with("octelium-"));
+        }
+        assert_eq!(conn.implementation_mode(), expected);
+        assert_eq!(conn.mtu, 1300);
+        assert_eq!(conn.addresses[0].v4, "10.200.0.2/32");
+
+        let sock = UdpSocket::bind("10.200.0.2:0").unwrap();
+        let pkt = tokio::time::timeout(TIMEOUT, async {
+            loop {
+                sock.send_to(b"hello", "10.100.1.1:5353").unwrap();
+
+                let ret = tokio::time::timeout(Duration::from_millis(500), async {
+                    loop {
+                        let pkt = gw.rx.recv().await.unwrap();
+                        if pkt.ends_with(b"hello") {
+                            return pkt;
+                        }
+                    }
+                })
+                .await;
+                if let Ok(ret) = ret {
+                    return ret;
+                }
+            }
         })
         .await
-        .unwrap()
-        .into_inner();
-    wait_op(&mut c, op).await;
-    assert_eq!(
-        get_connection(&mut c).await.state(),
-        ConnState::Disconnected
-    );
-    assert!(UdpSocket::bind("10.200.0.2:0").is_err());
+        .unwrap();
+        assert_eq!(&pkt[12..16], &[10, 200, 0, 2]);
+        assert_eq!(&pkt[16..20], &[10, 100, 1, 1]);
+
+        let op = c
+            .disconnect(DisconnectRequest {
+                domain: DOMAIN.to_string(),
+            })
+            .await
+            .unwrap()
+            .into_inner();
+        wait_op(&mut c, op).await;
+        assert_eq!(
+            get_connection(&mut c).await.state(),
+            ConnState::Disconnected
+        );
+        assert!(UdpSocket::bind("10.200.0.2:0").is_err());
+    }
 
     cancel.cancel();
     tokio::time::timeout(TIMEOUT, task)

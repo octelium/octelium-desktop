@@ -10,6 +10,11 @@ on:
         type: choice
         options: [liboctelium, daemon]
         default: liboctelium
+      linux_engine:
+        description: The engine of the Linux application
+        type: choice
+        options: [daemon, liboctelium]
+        default: daemon
       windows_engine:
         description: The engine of the Windows application
         type: choice
@@ -101,8 +106,8 @@ jobs:
             executable: octelium-desktop.exe
     runs-on: ${{ matrix.runner }}
     env:
-      ENGINE: ${{ matrix.os == 'darwin' && inputs.macos_engine || matrix.os == 'windows' && inputs.windows_engine || 'daemon' }}
-      BUNDLE_CONFIG: ${{ matrix.os == 'darwin' && inputs.macos_engine == 'liboctelium' && 'src-tauri/tauri.liboctelium.conf.json' || matrix.os == 'windows' && inputs.windows_engine == 'liboctelium' && 'src-tauri/tauri.windows.liboctelium.conf.json' || matrix.bundle_config }}
+      ENGINE: ${{ matrix.os == 'darwin' && inputs.macos_engine || matrix.os == 'windows' && inputs.windows_engine || matrix.os == 'linux' && inputs.linux_engine || 'daemon' }}
+      BUNDLE_CONFIG: ${{ (matrix.os == 'darwin' && inputs.macos_engine == 'liboctelium' || matrix.os == 'linux' && inputs.linux_engine == 'liboctelium') && 'src-tauri/tauri.liboctelium.conf.json' || matrix.os == 'windows' && inputs.windows_engine == 'liboctelium' && 'src-tauri/tauri.windows.liboctelium.conf.json' || matrix.bundle_config }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -266,4 +271,5 @@ jobs:
     with:
       artifact_prefix: octelium-desktop
       macos_engine: ${{ inputs.macos_engine }}
+      linux_engine: ${{ inputs.linux_engine }}
       windows_engine: ${{ inputs.windows_engine }}

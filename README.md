@@ -57,6 +57,23 @@ sudo "src-tauri/target/release/bundle/macos/Octelium Desktop.app/Contents/MacOS/
 
 Use `npm run sidecar -- --engine daemon`, `--features daemon` and `src-tauri/tauri.bundle.conf.json` in order to bundle `octelium daemon` instead.
 
+### Run on Linux with liboctelium
+
+The Linux application uses `octelium daemon` by default. The `liboctelium` engine requires the liboctelium repository at `../liboctelium`, or at `LIBOCTELIUM_SOURCE_DIR`.
+
+```bash
+npm run sidecar -- --engine liboctelium
+npm run tauri build -- --bundles deb --features liboctelium --config src-tauri/tauri.liboctelium.conf.json --config src-tauri/tauri.unsigned.conf.json
+```
+
+The `Build desktop artifacts` workflow does the same for every package once its `linux_engine` input is set to `liboctelium`. The packages register `octelium-desktop-daemon` as the `octelium-desktop-daemon.service` systemd service. In order to run it without installing it, stop the service, then run the daemon as root. Use `npm run tauri dev -- --features liboctelium` for the application itself.
+
+```bash
+sudo "src-tauri/binaries/octelium-desktop-daemon-$(rustc --print host-tuple)" daemon --debug
+```
+
+WireGuard is implemented by the kernel and it falls back to a TUN device if the kernel does not support it. The implementation mode of the Domain settings enforces either of them.
+
 ### Run on Windows with liboctelium
 
 The Windows application uses `octelium daemon` by default. The `liboctelium` engine requires the liboctelium repository at `..\liboctelium`, or at `LIBOCTELIUM_SOURCE_DIR`, and [Git for Windows](https://gitforwindows.org).

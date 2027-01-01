@@ -19,7 +19,7 @@
 
 use std::ffi::{c_char, c_void};
 
-pub const OCTELIUM_ABI_VERSION_MAJOR: u32 = 5;
+pub const OCTELIUM_ABI_VERSION_MAJOR: u32 = 6;
 pub const OCTELIUM_ABI_VERSION_MINOR: u32 = 0;
 pub const OCTELIUM_ABI_VERSION: u32 =
     (OCTELIUM_ABI_VERSION_MAJOR << 16) | OCTELIUM_ABI_VERSION_MINOR;
@@ -47,6 +47,10 @@ pub const OCTELIUM_LOG_LEVEL_ERROR: u32 = 4;
 
 pub const OCTELIUM_TUNNEL_MODE_WIREGUARD: u32 = 0;
 pub const OCTELIUM_TUNNEL_MODE_QUICV0: u32 = 1;
+
+pub const OCTELIUM_IMPLEMENTATION_MODE_DEFAULT: u32 = 0;
+pub const OCTELIUM_IMPLEMENTATION_MODE_KERNEL: u32 = 1;
+pub const OCTELIUM_IMPLEMENTATION_MODE_TUN: u32 = 2;
 
 pub const OCTELIUM_L3_MODE_BOTH: u32 = 0;
 pub const OCTELIUM_L3_MODE_V4: u32 = 1;
@@ -127,6 +131,7 @@ pub struct octelium_connection_state_t {
 #[derive(Clone, Copy)]
 pub struct octelium_preferences_t {
     pub tunnel_mode: u32,
+    pub implementation_mode: u32,
     pub dns_mode: u32,
     pub mtu: i32,
     pub keepalive_seconds: i32,
@@ -198,6 +203,7 @@ pub struct octelium_response_t {
 #[derive(Clone, Copy)]
 pub struct octelium_network_info_t {
     pub device_name: *const c_char,
+    pub implementation_mode: u32,
     pub mtu: u32,
     pub is_dns_configured: u8,
 }

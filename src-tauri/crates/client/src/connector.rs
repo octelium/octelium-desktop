@@ -23,8 +23,9 @@ use crate::options::{
 };
 use crate::spec::TunnelSpec;
 use crate::tunnel::{
-    NetworkInfo, Tunnel, TunnelConfig, TunnelError, TunnelErrorCode, TunnelFactory, TunnelHandler,
-    TunnelHost, TunnelRequest, TunnelResponse, TunnelState, TunnelStatus,
+    ImplementationMode, NetworkInfo, Tunnel, TunnelConfig, TunnelError, TunnelErrorCode,
+    TunnelFactory, TunnelHandler, TunnelHost, TunnelRequest, TunnelResponse, TunnelState,
+    TunnelStatus,
 };
 
 const STATE_TIMEOUT: Duration = Duration::from_secs(20);
@@ -468,6 +469,7 @@ impl Runner<'_> {
             domain: self.conn.domain.clone(),
             state: state.clone(),
             tunnel_mode: self.opts.tunnel_mode,
+            implementation_mode: self.opts.implementation_mode,
             dns_mode: self.opts.dns_mode,
             mtu: self.opts.mtu,
         }
@@ -612,6 +614,7 @@ impl TunnelHandler for Handler {
                         Ok(spec) => {
                             info.send_replace(NetworkInfo {
                                 device_name: String::new(),
+                                implementation_mode: ImplementationMode::Tun,
                                 mtu: spec.mtu,
                                 is_dns_configured: spec.dns.is_some(),
                             });

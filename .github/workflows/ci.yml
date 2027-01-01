@@ -138,6 +138,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo modprobe wireguard
           export OCTELIUM_LIB="$GITHUB_WORKSPACE/src-tauri/binaries/liboctelium.so"
           cargo test --locked --package octelium-daemon --test liboctelium --no-run
           unshare -rn cargo test --locked --package octelium-daemon --test liboctelium -- --ignored --nocapture

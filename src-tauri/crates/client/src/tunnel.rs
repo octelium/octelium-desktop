@@ -85,6 +85,14 @@ pub enum TunnelMode {
     Quicv0,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ImplementationMode {
+    #[default]
+    Default,
+    Kernel,
+    Tun,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DnsMode {
     Default,
@@ -97,6 +105,7 @@ pub struct TunnelConfig {
     pub domain: String,
     pub state: ConnectionState,
     pub tunnel_mode: TunnelMode,
+    pub implementation_mode: ImplementationMode,
     pub dns_mode: DnsMode,
     pub mtu: i32,
 }
@@ -104,6 +113,7 @@ pub struct TunnelConfig {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NetworkInfo {
     pub device_name: String,
+    pub implementation_mode: ImplementationMode,
     pub mtu: u32,
     pub is_dns_configured: bool,
 }
