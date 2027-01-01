@@ -2,7 +2,7 @@ use crate::api::daemonv1::connection_options::{dns, L3Mode, TunnelMode as Tunnel
 use crate::api::daemonv1::connection_options::{Dns, ImplementationMode as ImplementationModePb};
 use crate::api::daemonv1::{connection_status, ConnectionOptions, ConnectionStatus};
 use crate::api::userv1::connect_request::{initialize, Initialize, Type as ConnectRequestType};
-use crate::api::userv1::connect_response::Event;
+use crate::api::userv1::connect_response::{AddGateway, Event, UpdateGateway};
 use crate::api::userv1::{ConnectRequest, ConnectResponse, ConnectionState};
 use crate::error::{Error, Result};
 use crate::tunnel::{DnsMode, ImplementationMode, NetworkInfo, TunnelMode};
@@ -186,8 +186,11 @@ pub fn reduce_connection_state(state: &mut ConnectionState, resp: ConnectRespons
             *state = arg;
             true
         }
-        Some(Event::AddGateway(arg)) => {
-            let Some(gw) = arg.gateway else {
+        Some(
+            Event::AddGateway(AddGateway { gateway })
+            | Event::UpdateGateway(UpdateGateway { gateway }),
+        ) => {
+            let Some(gw) = gateway else {
                 return false;
             };
 
@@ -196,19 +199,6 @@ pub fn reduce_connection_state(state: &mut ConnectionState, resp: ConnectRespons
                 None => state.gateways.push(gw),
             }
             true
-        }
-        Some(Event::UpdateGateway(arg)) => {
-            let Some(gw) = arg.gateway else {
-                return false;
-            };
-
-            match state.gateways.iter_mut().find(|itm| itm.id == gw.id) {
-                Some(itm) => {
-                    *itm = gw;
-                    true
-                }
-                None => false,
-            }
         }
         Some(Event::DeleteGateway(arg)) => {
             let len = state.gateways.len();
@@ -502,16 +492,17 @@ mod tests {
         assert!(ret);
         assert_eq!(state.gateways[0].hostname, "d");
 
-        let (ret, _) = reduce(Event::UpdateGateway(UpdateGateway {
+        let (ret, state) = reduce(Event::UpdateGateway(UpdateGateway {
             gateway: Some(get_gateway("gw-3", "d")),
         }));
-        assert!(!ret);
+        assert!(ret);
+        assert_eq!(state.gateways[2].id, "gw-3");
 
         let (ret, state) = reduce(Event::DeleteGateway(DeleteGateway {
             id: "gw-1".to_string(),
         }));
         assert!(ret);
-        assert_eq!(state.gateways.len(), 1);
+        assert_eq!(state.gateways.len(), 2);
 
         let (ret, _) = reduce(Event::DeleteGateway(DeleteGateway {
             id: "gw-1".to_string(),

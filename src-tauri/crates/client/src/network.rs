@@ -122,7 +122,7 @@ impl NetworkWatcher {
 
     pub async fn wait_reconnect(&self, attempt: u32) {
         let mut rx = self.subscribe();
-        let mut cur = rx.borrow_and_update().clone();
+        let mut is_available = rx.borrow_and_update().is_available;
         let timer = tokio::time::sleep(get_reconnect_backoff(attempt));
         tokio::pin!(timer);
 
@@ -134,15 +134,14 @@ impl NetworkWatcher {
                         return;
                     }
 
-                    let next = rx.borrow_and_update().clone();
-                    if next != cur && next.is_available {
+                    is_available = rx.borrow_and_update().is_available;
+                    if is_available {
                         return;
                     }
-                    cur = next;
                 }
             }
 
-            if timer.is_elapsed() && cur.is_available {
+            if timer.is_elapsed() && is_available {
                 return;
             }
         }
@@ -488,10 +487,18 @@ mod tests {
         {
             let task = wait(7);
             tokio::time::sleep(Duration::from_secs(1)).await;
-            watcher.verify();
+            watcher.set(NetworkState::default());
             tokio::time::sleep(Duration::from_secs(1)).await;
             assert!(!task.is_finished());
 
+            watcher.verify();
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            assert!(task.is_finished());
+        }
+
+        {
+            let task = wait(7);
+            tokio::time::sleep(Duration::from_secs(1)).await;
             watcher.set(NetworkState {
                 is_available: true,
                 id: "network-2".to_string(),
@@ -508,7 +515,9 @@ mod tests {
             assert!(!watcher.is_available());
 
             let task = wait(1);
-            tokio::time::sleep(Duration::from_secs(600)).await;
+            tokio::time::sleep(Duration::from_secs(300)).await;
+            watcher.verify();
+            tokio::time::sleep(Duration::from_secs(300)).await;
             assert!(!task.is_finished());
 
             watcher.set(NetworkState::default());
