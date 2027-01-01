@@ -1,5 +1,6 @@
 mod common;
 
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
@@ -704,6 +705,57 @@ async fn test_connect_without_ipv6() {
 }
 
 #[tokio::test]
+async fn test_connect_ipv6_disabled() {
+    let env = Env::new().await;
+    env.tunnels.has_ipv6.store(false, Ordering::SeqCst);
+    let c = env.authenticated_client().await;
+
+    for (l3_mode, expected) in [
+        (L3Mode::Unspecified, initialize::L3Mode::V4),
+        (L3Mode::Both, initialize::L3Mode::Both),
+        (L3Mode::V6, initialize::L3Mode::V6),
+    ] {
+        let op = c
+            .connect(
+                DOMAIN,
+                Some(ConnectionOptions {
+                    l3_mode: l3_mode as i32,
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+        assert_eq!(wait_op(&c, &op).await.state(), OperationState::Succeeded);
+        {
+            let mut st = env.cluster.state.lock().unwrap();
+            assert_eq!(st.initializes.len(), 1);
+            assert_eq!(st.initializes.remove(0).l3_mode(), expected);
+        }
+
+        let op = c.disconnect(DOMAIN).unwrap();
+        wait_op(&c, &op).await;
+    }
+}
+
+#[tokio::test]
+async fn test_close_after_panic() {
+    let env = Env::new().await;
+    let c = env.authenticated_client().await;
+    let op = c.connect(DOMAIN, None).unwrap();
+    wait_op(&c, &op).await;
+
+    let tunnel = env.tunnels.last();
+    assert!(!tunnel.is_closed());
+
+    tunnel.needs_panic.store(true, Ordering::SeqCst);
+    env.cluster.send(Event::UpdateDns(UpdateDns {
+        dns: Some(Dns {
+            servers: vec!["100.64.0.53".to_string()],
+        }),
+    }));
+    wait_for(|| (tunnel.is_closed() && Arc::strong_count(&tunnel) == 2).then_some(())).await;
+}
+
+#[tokio::test]
 async fn test_drop() {
     let dir = tempfile::tempdir().unwrap();
     let c = Client::new(ClientOpts {
@@ -1005,21 +1057,30 @@ async fn test_rejected_config() {
         "Invalid configuration",
     ));
     send_dns("invalid");
-    wait_for(|| (tunnel.configs.lock().unwrap().len() == 2).then_some(())).await;
-    *tunnel.config_err.lock().unwrap() = None;
-    assert!(get_servers().is_empty());
+    wait_conn(&c, ConnState::Reconnecting).await;
+    assert_eq!(
+        get_domain(&c).last_error.unwrap().code(),
+        ErrorCode::ConnectionFailed
+    );
+    assert!(!tunnel.is_closed());
 
-    env.cluster.send(Event::AddGateway(AddGateway {
-        gateway: Some(Gateway {
-            id: "gw".to_string(),
-            ..Default::default()
-        }),
-    }));
-    wait_for(|| (tunnel.configs.lock().unwrap().len() == 3).then_some(())).await;
+    *tunnel.config_err.lock().unwrap() = None;
+    env.cluster.state.lock().unwrap().connection.gateways = vec![Gateway {
+        id: "gw".to_string(),
+        ..Default::default()
+    }];
+    c.network().set(NetworkState {
+        is_available: true,
+        id: "network".to_string(),
+    });
+    wait_conn(&c, ConnState::Connected).await;
+    assert_eq!(env.tunnels.len(), 1);
+    assert_eq!(env.cluster.state.lock().unwrap().initializes.len(), 2);
+    assert!(get_domain(&c).last_error.is_none());
+    assert!(get_servers().is_empty());
     {
         let configs = tunnel.configs.lock().unwrap();
-        assert_eq!(configs[2].state.gateways.len(), 1);
-        assert!(configs[2].state.dns.is_none());
+        assert_eq!(configs.last().unwrap().state.gateways.len(), 1);
     }
 
     send_dns("100.64.0.53");

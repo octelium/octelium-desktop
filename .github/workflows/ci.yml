@@ -141,7 +141,16 @@ jobs:
           sudo modprobe wireguard
           export OCTELIUM_LIB="$GITHUB_WORKSPACE/src-tauri/binaries/liboctelium.so"
           cargo test --locked --package octelium-daemon --test liboctelium --no-run
-          unshare -rn cargo test --locked --package octelium-daemon --test liboctelium -- --ignored --nocapture
+          export TEST_ETC="$RUNNER_TEMP/etc"
+          mkdir "$TEST_ETC"
+          cp -L /etc/passwd /etc/group /etc/hosts /etc/nsswitch.conf /etc/ld.so.cache "$TEST_ETC"
+          echo "nameserver 192.0.2.53" > "$TEST_ETC/resolv.conf"
+          unshare -rnm bash -c '
+            set -euo pipefail
+            mount --bind "$TEST_ETC" /etc
+            mount -t tmpfs tmpfs /run
+            cargo test --locked --package octelium-daemon --test liboctelium -- --ignored --nocapture
+          '
         working-directory: src-tauri
       - name: Connect through the daemon on Windows
         if: runner.os == 'Windows'

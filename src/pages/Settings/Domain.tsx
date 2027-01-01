@@ -422,6 +422,8 @@ const DomainSettingsEditor = (props: {
   });
 
   const options = settings.connectionOptions ?? ConnectionOptions.create();
+  const isTunOnly =
+    isLibOctelium && options.tunnelMode === ConnectionOptions_TunnelMode.QUICV0;
   const dns = options.dns ?? { mode: 0, enableLocalServer: false, localServerListenAddress: "" };
   const serviceOptions = options.serviceOptions ?? {
     serveAll: false,
@@ -637,13 +639,23 @@ const DomainSettingsEditor = (props: {
             </SettingRow>
 
             {implementationModes.length > 0 && (
-              <SettingRow title="Implementation mode">
+              <SettingRow
+                title="Implementation mode"
+                description={
+                  isTunOnly ? "QUIC always uses a TUN device." : undefined
+                }
+              >
                 <Select
                   aria-label="Implementation mode"
                   className="w-[170px]"
                   data={implementationModes}
                   allowDeselect={false}
-                  value={String(options.implementationMode)}
+                  disabled={isTunOnly}
+                  value={String(
+                    isTunOnly
+                      ? ConnectionOptions_ImplementationMode.TUN
+                      : options.implementationMode,
+                  )}
                   onChange={(value) =>
                     setOptions({ implementationMode: Number(value) })
                   }

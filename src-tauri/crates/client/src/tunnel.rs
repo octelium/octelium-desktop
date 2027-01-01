@@ -178,6 +178,10 @@ pub trait Tunnel: Send + Sync {
 
 pub trait TunnelFactory: Send + Sync {
     fn create(&self, domain: &str, handler: Arc<dyn TunnelHandler>) -> Result<Arc<dyn Tunnel>>;
+
+    fn has_ipv6(&self) -> bool {
+        true
+    }
 }
 
 pub type PacketHandler = Box<dyn FnOnce(&[&[u8]]) + Send>;

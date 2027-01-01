@@ -84,6 +84,20 @@ jobs:
             sudo journalctl --no-pager -n 100 -u octelium-desktop-daemon.service || true
             return 1
           }
+          get_invocation() {
+            systemctl show --property InvocationID --value octelium-desktop-daemon.service
+          }
+          require_liboctelium() {
+            for attempt in {1..30}; do
+              sudo journalctl --no-pager "_SYSTEMD_INVOCATION_ID=$1" > daemon-log
+              if grep -Fq "Using liboctelium" daemon-log && sudo test -S /var/run/octelium/daemon.sock; then
+                return 0
+              fi
+              sleep 1
+            done
+            cat daemon-log
+            return 1
+          }
           package="$(realpath "$package")"
           baseline="$(realpath "$baseline")"
           if [[ "${{ matrix.package }}" == "deb" ]]; then
@@ -100,16 +114,19 @@ jobs:
           require_active_service
           test -x /usr/bin/octelium-desktop-daemon
           test -f /usr/lib/systemd/system/octelium-desktop-daemon.service
+          baseline_invocation="$(get_invocation)"
           if [[ "${{ matrix.package }}" == "deb" ]]; then
             sudo dpkg -i "$package"
           else
             sudo rpm -U --nodeps "$package"
           fi
           require_active_service
+          invocation="$(get_invocation)"
+          [[ -n "$invocation" && "$invocation" != "$baseline_invocation" ]]
           if [[ "${{ inputs.linux_engine }}" == "liboctelium" ]]; then
             test -f /usr/lib/octelium-desktop/liboctelium.so
-            sudo journalctl --no-pager -u octelium-desktop-daemon.service > daemon-log
-            grep -Fq "Using liboctelium" daemon-log
+            require_liboctelium "$invocation"
+            [[ "$(get_invocation)" == "$invocation" ]]
           fi
           if [[ "${{ matrix.package }}" == "deb" ]]; then
             sudo dpkg -P "$package_name"

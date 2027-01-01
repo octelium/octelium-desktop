@@ -66,13 +66,15 @@ npm run sidecar -- --engine liboctelium
 npm run tauri build -- --bundles deb --features liboctelium --config src-tauri/tauri.liboctelium.conf.json --config src-tauri/tauri.unsigned.conf.json
 ```
 
-The `Build desktop artifacts` workflow does the same for every package once its `linux_engine` input is set to `liboctelium`. The packages register `octelium-desktop-daemon` as the `octelium-desktop-daemon.service` systemd service. In order to run it without installing it, stop the service, then run the daemon as root. Use `npm run tauri dev -- --features liboctelium` for the application itself.
+The `Build desktop artifacts` workflow does the same for every package once its `linux_engine` input is set to `liboctelium`. The DEB, RPM and Arch Linux packages register `octelium-desktop-daemon` as the `octelium-desktop-daemon.service` systemd service. The AppImage and the standalone executable do not install any service and they require one of these packages or a daemon that runs as root. In order to run it without installing it, stop the service, then run the daemon as root. Use `npm run tauri dev -- --features liboctelium` for the application itself.
 
 ```bash
 sudo "src-tauri/binaries/octelium-desktop-daemon-$(rustc --print host-tuple)" daemon --debug
 ```
 
-WireGuard is implemented by the kernel and it falls back to a TUN device if the kernel does not support it. The implementation mode of the Domain settings enforces either of them.
+WireGuard is implemented by the kernel and it falls back to a TUN device if the kernel does not support it. The implementation mode of the Domain settings enforces either of them. QUIC always uses a TUN device.
+
+The DNS queries of the other domains are only kept out of the Cluster if systemd-resolved is used. Otherwise, `/etc/resolv.conf` is replaced while the Connection is active and the application shows a warning unless the DNS mode is `Full DNS`.
 
 ### Run on Windows with liboctelium
 

@@ -3,6 +3,7 @@
 mod abi;
 
 use std::ffi::{c_char, c_void, CStr, CString};
+use std::mem::ManuallyDrop;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -43,7 +44,7 @@ pub struct Library {
     tunnel_free: octelium_tunnel_free_fn,
     cleanup: octelium_cleanup_fn,
     needs_cleanup: AtomicBool,
-    _lib: libloading::Library,
+    _lib: ManuallyDrop<libloading::Library>,
 }
 
 impl Library {
@@ -81,7 +82,7 @@ impl Library {
                 tunnel_free: *lib.get(b"octelium_tunnel_free\0").map_err(get_err)?,
                 cleanup: *lib.get(b"octelium_cleanup\0").map_err(get_err)?,
                 needs_cleanup: AtomicBool::new(false),
-                _lib: lib,
+                _lib: ManuallyDrop::new(lib),
             }))
         }
     }
@@ -196,6 +197,19 @@ impl TunnelFactory for LibOctelium {
             is_closed: AtomicBool::new(false),
             ctx: Mutex::new(Some(ctx)),
         }))
+    }
+
+    fn has_ipv6(&self) -> bool {
+        self.platform != Platform::Native
+            || !cfg!(target_os = "linux")
+            || is_ipv6_enabled(Path::new("/proc/sys/net"))
+    }
+}
+
+fn is_ipv6_enabled(path: &Path) -> bool {
+    match std::fs::read_to_string(path.join("ipv6/conf/default/disable_ipv6")) {
+        Ok(ret) => ret.trim() != "1",
+        Err(_) => !path.exists() || path.join("ipv6").exists(),
     }
 }
 
@@ -670,6 +684,22 @@ mod tests {
         assert!(check_abi_version(OCTELIUM_ABI_VERSION + 1).is_ok());
         assert!(check_abi_version((OCTELIUM_ABI_VERSION_MAJOR + 1) << 16).is_err());
         assert!(check_abi_version((OCTELIUM_ABI_VERSION_MAJOR - 1) << 16).is_err());
+    }
+
+    #[test]
+    fn test_is_ipv6_enabled() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(is_ipv6_enabled(&dir.path().join("net")));
+        assert!(!is_ipv6_enabled(dir.path()));
+
+        let path = dir.path().join("ipv6/conf/default");
+        std::fs::create_dir_all(&path).unwrap();
+        assert!(is_ipv6_enabled(dir.path()));
+
+        for (val, expected) in [("0\n", true), ("1\n", false)] {
+            std::fs::write(path.join("disable_ipv6"), val).unwrap();
+            assert_eq!(is_ipv6_enabled(dir.path()), expected);
+        }
     }
 
     #[test]

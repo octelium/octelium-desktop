@@ -137,8 +137,13 @@ async fn get_connection(c: &mut MainServiceClient<Channel>) -> ConnectionStatus 
         .unwrap()
 }
 
+#[cfg(target_os = "linux")]
+fn read_resolv_conf() -> String {
+    std::fs::read_to_string("/etc/resolv.conf").unwrap()
+}
+
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "requires root or an administrator and liboctelium. It is supposed to run within a dedicated network namespace on Linux"]
+#[ignore = "requires root or an administrator and liboctelium. It is supposed to run within dedicated network and mount namespaces on Linux"]
 async fn test_liboctelium() {
     #[cfg(target_os = "linux")]
     for args in [
@@ -153,6 +158,9 @@ async fn test_liboctelium() {
             .unwrap()
             .success());
     }
+
+    #[cfg(target_os = "linux")]
+    let resolv_conf = read_resolv_conf();
 
     let lib = PathBuf::from(std::env::var_os("OCTELIUM_LIB").expect("OCTELIUM_LIB is not set"));
 
@@ -256,6 +264,11 @@ async fn test_liboctelium() {
         assert_eq!(conn.implementation_mode(), expected);
         assert_eq!(conn.mtu, 1300);
         assert_eq!(conn.addresses[0].v4, "10.200.0.2/32");
+        #[cfg(target_os = "linux")]
+        {
+            assert!(conn.dns.unwrap().is_configured);
+            assert!(read_resolv_conf().contains("nameserver 10.100.0.53\n"));
+        }
 
         let sock = UdpSocket::bind("10.200.0.2:0").unwrap();
         let pkt = tokio::time::timeout(TIMEOUT, async {
@@ -294,6 +307,8 @@ async fn test_liboctelium() {
             ConnState::Disconnected
         );
         assert!(UdpSocket::bind("10.200.0.2:0").is_err());
+        #[cfg(target_os = "linux")]
+        assert_eq!(read_resolv_conf(), resolv_conf);
     }
 
     cancel.cancel();
@@ -302,4 +317,11 @@ async fn test_liboctelium() {
         .unwrap()
         .unwrap()
         .unwrap();
+
+    #[cfg(target_os = "linux")]
+    {
+        let maps = std::fs::read_to_string("/proc/self/maps").unwrap();
+        let lib = lib.canonicalize().unwrap();
+        assert!(maps.contains(lib.to_str().unwrap()));
+    }
 }

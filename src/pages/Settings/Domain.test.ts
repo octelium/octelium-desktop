@@ -2,6 +2,7 @@ import { useDomainState } from "@/features/daemon/hooks";
 import {
   ConnectionOptions,
   ConnectionOptions_ImplementationMode,
+  ConnectionOptions_TunnelMode,
   DomainState,
 } from "@/gen/client/daemonv1";
 import { useAppSelector } from "@/utils/hooks";
@@ -111,6 +112,42 @@ test("Domain settings show the implementation modes of liboctelium on Linux", ()
 
   setMode(ConnectionOptions_ImplementationMode.GVISOR);
   expect(render("liboctelium", "linux")).toContain(title);
+});
+
+test("Domain settings only show the TUN mode for QUIC with liboctelium", () => {
+  const getSelect = (
+    engine: AppEngine,
+    tunnelMode: ConnectionOptions_TunnelMode,
+  ) => {
+    vi.mocked(useDomainState).mockReturnValue(
+      DomainState.create({
+        domain: "example.com",
+        settings: {
+          domain: "example.com",
+          connectionOptions: ConnectionOptions.create({
+            tunnelMode,
+            implementationMode: ConnectionOptions_ImplementationMode.KERNEL,
+          }),
+        },
+      }),
+    );
+
+    return render(engine, "linux").match(
+      /<input[^>]*aria-label="Implementation mode"[^>]*>/,
+    )?.[0];
+  };
+
+  const quic = getSelect("liboctelium", ConnectionOptions_TunnelMode.QUICV0);
+  expect(quic).toContain('value="TUN"');
+  expect(quic).toContain("disabled");
+
+  for (const ret of [
+    getSelect("liboctelium", ConnectionOptions_TunnelMode.WIREGUARD),
+    getSelect("daemon", ConnectionOptions_TunnelMode.QUICV0),
+  ]) {
+    expect(ret).toContain('value="Kernel"');
+    expect(ret).not.toContain('disabled=""');
+  }
 });
 
 test("Domain settings show the saved options that liboctelium does not support", () => {

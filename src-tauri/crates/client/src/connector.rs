@@ -1,10 +1,11 @@
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
 use async_trait::async_trait;
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, watch};
+use tokio::task::{JoinError, JoinHandle};
 use tokio_stream::wrappers::UnboundedReceiverStream;
 use tokio_util::task::AbortOnDropHandle;
 use tonic::{Code, Streaming};
@@ -90,6 +91,11 @@ impl Connector for TunnelConnector {
             opts: get_connect_options(&conn.opts)?,
             has_fallback: conn.opts.l3_mode() == L3Mode::Unspecified,
         };
+        if runner.has_fallback && !self.tunnels.has_ipv6() {
+            log::debug!("Using IPv4 for {} since IPv6 is disabled", conn.domain);
+            runner.has_fallback = false;
+            runner.opts.l3_mode = initialize::L3Mode::V4;
+        }
 
         conn.notify(ConnectEvent::Connecting(None));
 
@@ -99,16 +105,46 @@ impl Connector for TunnelConnector {
             self.host.clone(),
         ));
         let tunnel = self.tunnels.create(&conn.domain, handler.clone())?;
-        handler.set_tunnel(Some(tunnel.clone()));
+        handler.set_tunnel(&tunnel);
+        let guard = TunnelGuard {
+            tunnel: Some(tunnel.clone()),
+            runtime: Handle::current(),
+        };
 
         let ret = conn.job.run(runner.run(&tunnel, &handler)).await;
 
-        handler.set_tunnel(None);
-        if let Err(err) = tokio::task::spawn_blocking(move || tunnel.close()).await {
+        drop(tunnel);
+        if let Err(err) = guard.close().await {
             log::error!("Could not close the tunnel of {}: {err}", conn.domain);
         }
 
         ret
+    }
+}
+
+struct TunnelGuard {
+    tunnel: Option<Arc<dyn Tunnel>>,
+    runtime: Handle,
+}
+
+impl TunnelGuard {
+    async fn close(mut self) -> std::result::Result<(), JoinError> {
+        match self.start_close() {
+            Some(task) => task.await,
+            None => Ok(()),
+        }
+    }
+
+    fn start_close(&mut self) -> Option<JoinHandle<()>> {
+        let tunnel = self.tunnel.take()?;
+
+        Some(self.runtime.spawn_blocking(move || tunnel.close()))
+    }
+}
+
+impl Drop for TunnelGuard {
+    fn drop(&mut self) {
+        self.start_close();
     }
 }
 
@@ -420,7 +456,11 @@ impl Runner<'_> {
                         }
                         Err(err) => {
                             log::error!("Could not handle the Connection state: {err}");
-                            continue;
+                            return Ok(Attempt {
+                                err: Some(err.into()),
+                                needs_reconnect: true,
+                                is_connected,
+                            });
                         }
                     }
                     state = next;
@@ -480,7 +520,7 @@ struct Handler {
     client: Client,
     domain: String,
     runtime: Handle,
-    tunnel: Mutex<Option<Arc<dyn Tunnel>>>,
+    tunnel: Mutex<Option<Weak<dyn Tunnel>>>,
     status: watch::Sender<TunnelStatus>,
     info: watch::Sender<NetworkInfo>,
     host: Option<Arc<HostApplier>>,
@@ -509,8 +549,12 @@ impl Handler {
         }
     }
 
-    fn set_tunnel(&self, arg: Option<Arc<dyn Tunnel>>) {
-        *self.tunnel.lock().unwrap() = arg;
+    fn set_tunnel(&self, arg: &Arc<dyn Tunnel>) {
+        *self.tunnel.lock().unwrap() = Some(Arc::downgrade(arg));
+    }
+
+    fn get_tunnel(&self) -> Option<Arc<dyn Tunnel>> {
+        self.tunnel.lock().unwrap().as_ref()?.upgrade()
     }
 
     fn reset(&self) {
@@ -558,8 +602,11 @@ impl TunnelHandler for Handler {
         };
 
         if let Some(itm) = &self.host {
-            itm.host
-                .read_packets(Box::new(move |packets| tunnel.send_packets(packets)));
+            itm.host.read_packets(Box::new(move |packets| {
+                if let Some(tunnel) = tunnel.upgrade() {
+                    tunnel.send_packets(packets);
+                }
+            }));
         }
     }
 
@@ -570,7 +617,7 @@ impl TunnelHandler for Handler {
     }
 
     fn on_request(&self, request_id: u64, request: TunnelRequest) {
-        let Some(tunnel) = self.tunnel.lock().unwrap().clone() else {
+        let Some(tunnel) = self.get_tunnel() else {
             return;
         };
 

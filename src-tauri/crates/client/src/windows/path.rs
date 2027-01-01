@@ -5,7 +5,6 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 use std::time::Duration;
 
-use ipnet::Ipv6Net;
 use tokio::sync::Notify;
 use windows_sys::Win32::Foundation::{HANDLE, NO_ERROR};
 use windows_sys::Win32::NetworkManagement::IpHelper::{
@@ -20,7 +19,9 @@ use windows_sys::Win32::Networking::WinSock::{
     IpDadStatePreferred, AF_INET, AF_INET6, AF_UNSPEC, SOCKADDR_INET,
 };
 
-use crate::network::{get_path, is_tunnel, NetworkPath, NetworkWatcher, Route};
+use crate::network::{
+    get_address_id, get_path, is_routable, is_tunnel, NetworkPath, NetworkWatcher, Route,
+};
 
 const DEBOUNCE_INTERVAL: Duration = Duration::from_millis(250);
 const POLL_INTERVAL: Duration = Duration::from_secs(30);
@@ -217,13 +218,6 @@ fn get_addresses() -> io::Result<HashMap<InterfaceKey, Vec<String>>> {
     Ok(ret)
 }
 
-fn get_address_id(arg: &IpAddr) -> String {
-    match arg {
-        IpAddr::V4(arg) => arg.to_string(),
-        IpAddr::V6(arg) => Ipv6Net::new_assert(*arg, 64).trunc().to_string(),
-    }
-}
-
 fn get_interface((luid, family): InterfaceKey, addresses: Vec<String>) -> Option<Interface> {
     if luid >> 48 == u64::from(IF_TYPE_SOFTWARE_LOOPBACK) {
         return None;
@@ -274,21 +268,6 @@ fn get_gateway_id(arg: &IpAddr, interface_index: u32) -> String {
     match arg {
         IpAddr::V6(arg) if arg.is_unicast_link_local() => format!("{arg}%{interface_index}"),
         arg => arg.to_string(),
-    }
-}
-
-fn is_routable(arg: &IpAddr) -> bool {
-    match arg {
-        IpAddr::V4(arg) => {
-            !arg.is_loopback()
-                && !arg.is_link_local()
-                && !arg.is_multicast()
-                && !arg.is_broadcast()
-                && !arg.is_unspecified()
-        }
-        IpAddr::V6(arg) => {
-            !arg.is_loopback() && !arg.is_unicast_link_local() && !arg.is_multicast()
-        }
     }
 }
 
@@ -370,36 +349,13 @@ mod tests {
     }
 
     #[test]
-    fn test_get_address_id() {
-        for (arg, expected) in [
-            ("192.168.1.2", "192.168.1.2"),
-            ("2001:db8:1:2:3:4:5:6", "2001:db8:1:2::/64"),
-        ] {
-            assert_eq!(get_address_id(&arg.parse().unwrap()), expected);
-        }
-
+    fn test_get_gateway_id() {
         for (arg, expected) in [
             ("192.168.1.1", "192.168.1.1"),
             ("2001:db8::1", "2001:db8::1"),
             ("fe80::1", "fe80::1%7"),
         ] {
             assert_eq!(get_gateway_id(&arg.parse().unwrap(), 7), expected);
-        }
-    }
-
-    #[test]
-    fn test_is_routable() {
-        for (arg, expected) in [
-            ("192.168.1.0", true),
-            ("169.254.0.0", false),
-            ("224.0.0.0", false),
-            ("255.255.255.255", false),
-            ("127.0.0.1", false),
-            ("fd00::", true),
-            ("fe80::", false),
-            ("ff00::", false),
-        ] {
-            assert_eq!(is_routable(&arg.parse().unwrap()), expected, "{arg}");
         }
     }
 }

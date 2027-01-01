@@ -1,5 +1,15 @@
+#[cfg(target_os = "linux")]
+use std::ffi::CStr;
+#[cfg(target_os = "linux")]
+use std::io;
+#[cfg(any(target_os = "linux", windows))]
+use std::net::IpAddr;
+#[cfg(target_os = "linux")]
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::time::{Duration, Instant, SystemTime};
 
+#[cfg(any(target_os = "linux", windows))]
+use ipnet::Ipv6Net;
 use tokio::sync::watch;
 
 const RECONNECT_BACKOFF_MIN: Duration = Duration::from_secs(2);
@@ -181,13 +191,96 @@ pub async fn run_network_monitor(watcher: &NetworkWatcher) {
     const POLL_INTERVAL: Duration = Duration::from_secs(3);
 
     loop {
-        let v4 = tokio::fs::read_to_string("/proc/net/route").await;
-        let v6 = tokio::fs::read_to_string("/proc/net/ipv6_route").await;
-        if let Ok(v4) = v4 {
-            watcher.set(get_path(&parse_routes(&v4, &v6.unwrap_or_default())).into());
+        match tokio::task::spawn_blocking(get_current_path).await {
+            Ok(Ok(ret)) => watcher.set(ret.into()),
+            Ok(Err(err)) => log::warn!("Could not list the routes: {err}"),
+            Err(err) => log::warn!("Could not check the network: {err}"),
         }
 
         tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn get_current_path() -> io::Result<NetworkPath> {
+    let v4 = std::fs::read_to_string("/proc/net/route")?;
+    let v6 = std::fs::read_to_string("/proc/net/ipv6_route").unwrap_or_default();
+
+    let mut routes = parse_routes(&v4, &v6);
+    let addresses = get_addresses()?;
+    for itm in &mut routes {
+        itm.addresses = addresses
+            .iter()
+            .filter(|(name, address)| *name == itm.interface_name && address.is_ipv6() == itm.is_v6)
+            .map(|(_, address)| get_address_id(address))
+            .collect();
+        itm.addresses.sort();
+        itm.addresses.dedup();
+    }
+
+    Ok(get_path(&routes))
+}
+
+#[cfg(target_os = "linux")]
+fn get_addresses() -> io::Result<Vec<(String, IpAddr)>> {
+    let mut addrs = std::ptr::null_mut();
+    if unsafe { libc::getifaddrs(&mut addrs) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+
+    let mut ret = Vec::new();
+    unsafe {
+        let mut cur = addrs;
+        while let Some(itm) = cur.as_ref() {
+            cur = itm.ifa_next;
+
+            let Some(family) = itm.ifa_addr.as_ref().map(|itm| i32::from(itm.sa_family)) else {
+                continue;
+            };
+            let address: IpAddr = match family {
+                libc::AF_INET => {
+                    let addr = itm.ifa_addr.cast::<libc::sockaddr_in>().read_unaligned();
+                    Ipv4Addr::from(addr.sin_addr.s_addr.to_ne_bytes()).into()
+                }
+                libc::AF_INET6 => {
+                    let addr = itm.ifa_addr.cast::<libc::sockaddr_in6>().read_unaligned();
+                    Ipv6Addr::from(addr.sin6_addr.s6_addr).into()
+                }
+                _ => continue,
+            };
+
+            if is_routable(&address) {
+                let name = CStr::from_ptr(itm.ifa_name).to_string_lossy().into_owned();
+                ret.push((name, address));
+            }
+        }
+        libc::freeifaddrs(addrs);
+    }
+
+    Ok(ret)
+}
+
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) fn get_address_id(arg: &IpAddr) -> String {
+    match arg {
+        IpAddr::V4(arg) => arg.to_string(),
+        IpAddr::V6(arg) => Ipv6Net::new_assert(*arg, 64).trunc().to_string(),
+    }
+}
+
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) fn is_routable(arg: &IpAddr) -> bool {
+    match arg {
+        IpAddr::V4(arg) => {
+            !arg.is_loopback()
+                && !arg.is_link_local()
+                && !arg.is_multicast()
+                && !arg.is_broadcast()
+                && !arg.is_unspecified()
+        }
+        IpAddr::V6(arg) => {
+            !arg.is_loopback() && !arg.is_unicast_link_local() && !arg.is_multicast()
+        }
     }
 }
 
@@ -235,6 +328,8 @@ pub(crate) fn get_path(routes: &[Route]) -> NetworkPath {
         ret.has_ipv6 = true;
         if ret.interface_name.is_empty() {
             ret.interface_name = itm.interface_name.clone();
+        } else if ret.interface_name != itm.interface_name {
+            ret.interface_name = format!("{},{}", ret.interface_name, itm.interface_name);
         }
         ret.gateways.push(itm.gateway.clone());
         ret.addresses.extend(itm.addresses.iter().cloned());
@@ -456,6 +551,15 @@ mod tests {
         );
 
         assert_eq!(
+            get_path(&[
+                get_route(false, true, 25, "Ethernet", "10.0.0.1"),
+                get_route(true, true, 25, "Wi-Fi", "fe80::1"),
+            ])
+            .interface_name,
+            "Ethernet,Wi-Fi"
+        );
+
+        assert_eq!(
             get_path(&routes[2..3]),
             NetworkPath {
                 is_satisfied: true,
@@ -487,6 +591,42 @@ mod tests {
             NetworkPath::default()
         );
         assert_eq!(get_path(&[]), NetworkPath::default());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn test_get_addresses() {
+        let addresses = get_addresses().unwrap();
+        assert!(addresses.iter().all(|itm| !itm.1.is_loopback()));
+        get_current_path().unwrap();
+    }
+
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn test_get_address_id() {
+        for (arg, expected) in [
+            ("192.168.1.2", "192.168.1.2"),
+            ("2001:db8:1:2:3:4:5:6", "2001:db8:1:2::/64"),
+        ] {
+            assert_eq!(get_address_id(&arg.parse().unwrap()), expected);
+        }
+    }
+
+    #[cfg(any(target_os = "linux", windows))]
+    #[test]
+    fn test_is_routable() {
+        for (arg, expected) in [
+            ("192.168.1.0", true),
+            ("169.254.0.0", false),
+            ("224.0.0.0", false),
+            ("255.255.255.255", false),
+            ("127.0.0.1", false),
+            ("fd00::", true),
+            ("fe80::", false),
+            ("ff00::", false),
+        ] {
+            assert_eq!(is_routable(&arg.parse().unwrap()), expected, "{arg}");
+        }
     }
 
     #[test]

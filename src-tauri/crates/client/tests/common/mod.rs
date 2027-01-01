@@ -1,7 +1,7 @@
 #![allow(dead_code)]
 
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -340,6 +340,7 @@ pub struct FakeTunnel {
     pub packets: Mutex<Vec<Vec<u8>>>,
     pub revision: AtomicU64,
     pub is_closed: Mutex<bool>,
+    pub needs_panic: AtomicBool,
     needs_connected: bool,
 }
 
@@ -373,6 +374,7 @@ impl FakeTunnel {
 impl Tunnel for FakeTunnel {
     fn set_config(&self, config: &TunnelConfig) -> std::result::Result<u64, TunnelError> {
         self.configs.lock().unwrap().push(config.clone());
+        assert!(!self.needs_panic.load(Ordering::SeqCst));
         if let Some(err) = self.config_err.lock().unwrap().clone() {
             return Err(err);
         }
@@ -409,6 +411,7 @@ impl Tunnel for FakeTunnel {
 
 pub struct FakeTunnels {
     pub tunnels: Mutex<Vec<Arc<FakeTunnel>>>,
+    pub has_ipv6: AtomicBool,
     needs_connected: bool,
 }
 
@@ -416,6 +419,7 @@ impl FakeTunnels {
     pub fn new(needs_connected: bool) -> Arc<Self> {
         Arc::new(Self {
             tunnels: Mutex::new(Vec::new()),
+            has_ipv6: AtomicBool::new(true),
             needs_connected,
         })
     }
@@ -441,11 +445,16 @@ impl TunnelFactory for FakeTunnels {
             packets: Mutex::default(),
             revision: AtomicU64::default(),
             is_closed: Mutex::default(),
+            needs_panic: AtomicBool::default(),
             needs_connected: self.needs_connected,
         });
         self.tunnels.lock().unwrap().push(ret.clone());
 
         Ok(ret)
+    }
+
+    fn has_ipv6(&self) -> bool {
+        self.has_ipv6.load(Ordering::SeqCst)
     }
 }
 
