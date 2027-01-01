@@ -11,6 +11,8 @@ import {
   isConnectionBusy,
 } from "@/utils/daemon";
 import { useAppSelector } from "@/utils/hooks";
+import { usePolicy } from "@/utils/hooks/policy";
+import { isDomainAllowed } from "@/utils/policy";
 import { Menu, UnstyledButton } from "@mantine/core";
 import { Check, ChevronsUpDown, Settings2 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
@@ -24,8 +26,11 @@ const DomainSwitcher = () => {
     (state) => state.prefs.prefs.multiCluster,
   );
   const current = useDomainState(selected);
+  const policy = usePolicy();
 
-  const domains = status?.domains ?? [];
+  const domains = (status?.domains ?? []).filter((itm) =>
+    isDomainAllowed(policy, itm.domain),
+  );
   const visibleDomains = multiCluster
     ? domains
     : current

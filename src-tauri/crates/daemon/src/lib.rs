@@ -12,6 +12,7 @@ use std::time::Duration;
 use octelium_client::api::daemonv1::main_service_server::MainServiceServer;
 use octelium_client::cluster::ChannelFactory;
 use octelium_client::error::{Error, Result};
+use octelium_client::policy::PolicySource;
 use octelium_client::service::ClientService;
 use octelium_client::tunnel::TunnelFactory;
 use tokio_util::sync::CancellationToken;
@@ -34,6 +35,7 @@ pub struct Opts {
     pub version: String,
     pub channels: ChannelFactory,
     pub tunnels: Arc<dyn TunnelFactory>,
+    pub policy: PolicySource,
     pub on_ready: Box<dyn FnOnce() + Send>,
 }
 

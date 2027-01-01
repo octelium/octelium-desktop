@@ -15,6 +15,7 @@ import { getActiveOperation } from "@/utils/daemon";
 import { useAppSelector } from "@/utils/hooks";
 import { useAppInfo } from "@/utils/hooks/appInfo";
 import { useNativeIntegration } from "@/utils/hooks/native";
+import { useManagedLaunchAtLogin } from "@/utils/hooks/policy";
 import { needsDataDisclosure } from "@/utils/privacy";
 import { AlertTriangle } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -36,6 +37,7 @@ const Root = () => {
   useDaemonWatch();
   useSelectedDomain();
   useSessionCacheLifecycle();
+  useManagedLaunchAtLogin();
   const needsDisclosure = needsDataDisclosure(
     useAppInfo(),
     useAppSelector((state) => state.prefs.prefs),

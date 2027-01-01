@@ -18,14 +18,17 @@ import {
   normalizeDomain,
   validateDomain,
 } from "@/utils/daemon";
+import { usePolicy } from "@/utils/hooks/policy";
 import { openLoginURL } from "@/utils/native";
-import { Collapse, PasswordInput, TextInput } from "@mantine/core";
+import { getManagedByLabel } from "@/utils/policy";
+import { Collapse, PasswordInput, Select, TextInput } from "@mantine/core";
 import { useMutation } from "@tanstack/react-query";
 import {
   AlertCircle,
   ChevronDown,
   Globe,
   KeyRound,
+  Lock,
   LogIn,
   Plus,
 } from "lucide-react";
@@ -34,6 +37,7 @@ import { twMerge } from "@/utils/tailwind";
 
 type Props = {
   domain?: string;
+  domains?: string[];
   title?: string;
   description?: string;
   compact?: boolean;
@@ -47,10 +51,18 @@ const ClusterSignIn = (props: Props) => {
   const [domainInput, setDomainInput] = useState("");
   const [advanced, setAdvanced] = useState(false);
   const [token, setToken] = useState("");
+  const policy = usePolicy();
+  const managedDomains = props.domains ?? policy?.clusterDomains ?? undefined;
+  const isDenied = managedDomains?.length === 0;
+  const currentDomain =
+    props.domain ??
+    (managedDomains && !managedDomains.includes(domainInput)
+      ? (managedDomains[0] ?? "")
+      : domainInput);
 
   const mutation = useMutation({
     mutationFn: async (method: "browser" | "token") => {
-      const domain = normalizeDomain(props.domain ?? domainInput);
+      const domain = normalizeDomain(currentDomain);
       const invalid = validateDomain(domain);
       if (invalid) {
         throw new Error(invalid);
@@ -82,50 +94,8 @@ const ClusterSignIn = (props: Props) => {
     },
   });
 
-  const form = (
+  const tokenForm = (
     <>
-      {!props.domain && (
-        <TextInput
-          label="Cluster domain"
-          placeholder="example.com"
-          spellCheck={false}
-          autoComplete="url"
-          autoCapitalize="off"
-          data-autofocus
-          autoFocus={!props.compact}
-          leftSection={<Globe size={15} aria-hidden />}
-          leftSectionPointerEvents="none"
-          value={domainInput}
-          onChange={(event) => setDomainInput(event.currentTarget.value)}
-          onKeyDown={(event) => {
-            if (event.key === "Enter") {
-              mutation.mutate("browser");
-            }
-          }}
-        />
-      )}
-
-      {mutation.isError && (
-        <Notice
-          tone="rose"
-          className={props.domain ? "mb-3" : "mt-3 mb-3"}
-          icon={<AlertCircle size={15} aria-hidden />}
-          title="Could not start sign in"
-        >
-          {getErrorMessage(mutation.error)}
-        </Notice>
-      )}
-
-      <div className={props.domain || mutation.isError ? "" : "mt-3"}>
-        <ActionButton
-          label="Continue in browser"
-          Icon={LogIn}
-          pending={mutation.isPending && mutation.variables === "browser"}
-          disabled={mutation.isPending || busy}
-          onClick={() => mutation.mutate("browser")}
-        />
-      </div>
-
       <button
         type="button"
         className="mx-auto mt-3 flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium text-muted transition-colors hover:text-strong"
@@ -172,6 +142,78 @@ const ClusterSignIn = (props: Props) => {
     </>
   );
 
+  const form = (
+    <>
+      {isDenied && (
+        <Notice
+          tone="amber"
+          className="mb-3"
+          icon={<Lock size={15} aria-hidden />}
+          title="No Cluster is allowed on this device"
+        >
+          Your organization does not allow any valid Cluster domain. Contact your
+          administrator.
+        </Notice>
+      )}
+
+      {!props.domain && managedDomains && !isDenied && (
+        <Select
+          label="Cluster domain"
+          allowDeselect={false}
+          leftSection={<Globe size={15} aria-hidden />}
+          leftSectionPointerEvents="none"
+          data={managedDomains}
+          value={currentDomain}
+          onChange={(value) => setDomainInput(value ?? "")}
+        />
+      )}
+
+      {!props.domain && !managedDomains && (
+        <TextInput
+          label="Cluster domain"
+          placeholder="example.com"
+          spellCheck={false}
+          autoComplete="url"
+          autoCapitalize="off"
+          data-autofocus
+          autoFocus={!props.compact}
+          leftSection={<Globe size={15} aria-hidden />}
+          leftSectionPointerEvents="none"
+          value={domainInput}
+          onChange={(event) => setDomainInput(event.currentTarget.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") {
+              mutation.mutate("browser");
+            }
+          }}
+        />
+      )}
+
+      {mutation.isError && (
+        <Notice
+          tone="rose"
+          className={props.domain ? "mb-3" : "mt-3 mb-3"}
+          icon={<AlertCircle size={15} aria-hidden />}
+          title="Could not start sign in"
+        >
+          {getErrorMessage(mutation.error)}
+        </Notice>
+      )}
+
+      <div className={props.domain || mutation.isError ? "" : "mt-3"}>
+        <ActionButton
+          label="Continue in browser"
+          Icon={LogIn}
+          pending={mutation.isPending && mutation.variables === "browser"}
+          disabled={mutation.isPending || busy || isDenied}
+          onClick={() => mutation.mutate("browser")}
+        />
+      </div>
+
+      {!policy?.requireBrowserSignIn && !isDenied && tokenForm}
+    </>
+  );
+
   if (props.compact) {
     return (
       <SectionCard
@@ -194,7 +236,10 @@ const ClusterSignIn = (props: Props) => {
         </h1>
         {(props.description || !props.domain) && (
           <p className="mt-2 text-ui leading-6 font-normal text-muted">
-            {props.description ?? "Enter your Cluster domain to continue."}
+            {props.description ??
+              (managedDomains
+                ? "Sign in to the Cluster of your organization."
+                : "Enter your Cluster domain to continue.")}
           </p>
         )}
       </header>
@@ -204,6 +249,13 @@ const ClusterSignIn = (props: Props) => {
       <p className="mt-4 text-center text-xs leading-5 font-normal text-muted">
         Signing in opens the Cluster Portal in your default browser.
       </p>
+
+      {policy?.isManaged && (
+        <p className="mt-2 flex items-center justify-center gap-1.5 text-xs font-medium text-muted">
+          <Lock size={11} className="flex-none" aria-hidden />
+          {getManagedByLabel(policy)}
+        </p>
+      )}
     </section>
   );
 };

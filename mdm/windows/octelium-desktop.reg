@@ -1,0 +1,9 @@
+Windows Registry Editor Version 5.00
+
+[HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Octelium\Desktop]
+"OrganizationName"="Example"
+"ClusterDomains"="example.com"
+"RequireBrowserSignIn"=dword:00000001
+"AutoConnect"=dword:00000001
+"LaunchAtLogin"=dword:00000001
+"CheckForUpdates"=dword:00000000

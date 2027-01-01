@@ -71,6 +71,30 @@ jobs:
             --config "target.$target.runner = ['sudo']" \
             device::
         working-directory: src-tauri
+      - name: Test the managed policy on macOS
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          target="$(rustc -vV | sed -n 's/^host: //p')"
+          sudo mkdir -p "/Library/Managed Preferences"
+          sudo install -m 644 -o root -g wheel \
+            "$GITHUB_WORKSPACE/mdm/macos/com.octelium.desktop.plist" "/Library/Managed Preferences/"
+          sudo killall cfprefsd || true
+          cargo test --package octelium-client --lib policy:: -- --include-ignored
+          cargo test --package octelium-client --lib \
+            --config "target.$target.runner = ['sudo']" \
+            policy:: -- --include-ignored
+        working-directory: src-tauri
+      - name: Test the managed policy on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          reg import "$env:GITHUB_WORKSPACE\mdm\windows\octelium-desktop.reg"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test --package octelium-client --lib policy:: -- --include-ignored
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        working-directory: src-tauri
       - name: Test the ${{ matrix.other_engine }} engine
         if: matrix.other_engine
         shell: bash

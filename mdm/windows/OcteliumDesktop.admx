@@ -1,0 +1,138 @@
+<?xml version="1.0" encoding="utf-8"?>
+<policyDefinitions xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" revision="1.0" schemaVersion="1.0" xmlns="http://schemas.microsoft.com/GroupPolicy/2006/07/PolicyDefinitions">
+  <policyNamespaces>
+    <target prefix="octeliumDesktop" namespace="Octelium.Policies.Desktop" />
+  </policyNamespaces>
+  <resources minRequiredRevision="1.0" />
+  <supportedOn>
+    <definitions>
+      <definition name="SUPPORTED_OcteliumDesktop" displayName="$(string.SUPPORTED_OcteliumDesktop)" />
+    </definitions>
+  </supportedOn>
+  <categories>
+    <category name="Octelium" displayName="$(string.Octelium)" />
+    <category name="OcteliumDesktop" displayName="$(string.OcteliumDesktop)">
+      <parentCategory ref="Octelium" />
+    </category>
+  </categories>
+  <policies>
+    <policy name="OrganizationName" class="Machine" displayName="$(string.OrganizationName)" explainText="$(string.OrganizationName_Help)" presentation="$(presentation.OrganizationName)" key="SOFTWARE\Policies\Octelium\Desktop">
+      <parentCategory ref="OcteliumDesktop" />
+      <supportedOn ref="SUPPORTED_OcteliumDesktop" />
+      <elements>
+        <text id="OrganizationName_Value" valueName="OrganizationName" required="true" />
+      </elements>
+    </policy>
+    <policy name="ClusterDomains" class="Machine" displayName="$(string.ClusterDomains)" explainText="$(string.ClusterDomains_Help)" presentation="$(presentation.ClusterDomains)" key="SOFTWARE\Policies\Octelium\Desktop">
+      <parentCategory ref="OcteliumDesktop" />
+      <supportedOn ref="SUPPORTED_OcteliumDesktop" />
+      <elements>
+        <text id="ClusterDomains_Value" valueName="ClusterDomains" required="true" />
+      </elements>
+    </policy>
+    <policy name="RequireBrowserSignIn" class="Machine" displayName="$(string.RequireBrowserSignIn)" explainText="$(string.RequireBrowserSignIn_Help)" key="SOFTWARE\Policies\Octelium\Desktop" valueName="RequireBrowserSignIn">
+      <parentCategory ref="OcteliumDesktop" />
+      <supportedOn ref="SUPPORTED_OcteliumDesktop" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="AutoConnect" class="Machine" displayName="$(string.AutoConnect)" explainText="$(string.AutoConnect_Help)" key="SOFTWARE\Policies\Octelium\Desktop" valueName="AutoConnect">
+      <parentCategory ref="OcteliumDesktop" />
+      <supportedOn ref="SUPPORTED_OcteliumDesktop" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="TunnelMode" class="Machine" displayName="$(string.TunnelMode)" explainText="$(string.TunnelMode_Help)" presentation="$(presentation.TunnelMode)" key="SOFTWARE\Policies\Octelium\Desktop">
+      <parentCategory ref="OcteliumDesktop" />
+      <supportedOn ref="SUPPORTED_OcteliumDesktop" />
+      <elements>
+        <enum id="TunnelMode_Value" valueName="TunnelMode" required="true">
+          <item displayName="$(string.TunnelMode_WireGuard)">
+            <value>
+              <string>WIREGUARD</string>
+            </value>
+          </item>
+          <item displayName="$(string.TunnelMode_QUIC)">
+            <value>
+              <string>QUICV0</string>
+            </value>
+          </item>
+        </enum>
+      </elements>
+    </policy>
+    <policy name="L3Mode" class="Machine" displayName="$(string.L3Mode)" explainText="$(string.L3Mode_Help)" presentation="$(presentation.L3Mode)" key="SOFTWARE\Policies\Octelium\Desktop">
+      <parentCategory ref="OcteliumDesktop" />
+      <supportedOn ref="SUPPORTED_OcteliumDesktop" />
+      <elements>
+        <enum id="L3Mode_Value" valueName="L3Mode" required="true">
+          <item displayName="$(string.L3Mode_Both)">
+            <value>
+              <string>BOTH</string>
+            </value>
+          </item>
+          <item displayName="$(string.L3Mode_V4)">
+            <value>
+              <string>V4</string>
+            </value>
+          </item>
+          <item displayName="$(string.L3Mode_V6)">
+            <value>
+              <string>V6</string>
+            </value>
+          </item>
+        </enum>
+      </elements>
+    </policy>
+    <policy name="DNSMode" class="Machine" displayName="$(string.DNSMode)" explainText="$(string.DNSMode_Help)" presentation="$(presentation.DNSMode)" key="SOFTWARE\Policies\Octelium\Desktop">
+      <parentCategory ref="OcteliumDesktop" />
+      <supportedOn ref="SUPPORTED_OcteliumDesktop" />
+      <elements>
+        <enum id="DNSMode_Value" valueName="DNSMode" required="true">
+          <item displayName="$(string.DNSMode_Default)">
+            <value>
+              <string>DEFAULT</string>
+            </value>
+          </item>
+          <item displayName="$(string.DNSMode_Full)">
+            <value>
+              <string>FULL</string>
+            </value>
+          </item>
+          <item displayName="$(string.DNSMode_Disabled)">
+            <value>
+              <string>DISABLED</string>
+            </value>
+          </item>
+        </enum>
+      </elements>
+    </policy>
+    <policy name="LaunchAtLogin" class="Machine" displayName="$(string.LaunchAtLogin)" explainText="$(string.LaunchAtLogin_Help)" key="SOFTWARE\Policies\Octelium\Desktop" valueName="LaunchAtLogin">
+      <parentCategory ref="OcteliumDesktop" />
+      <supportedOn ref="SUPPORTED_OcteliumDesktop" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+    <policy name="CheckForUpdates" class="Machine" displayName="$(string.CheckForUpdates)" explainText="$(string.CheckForUpdates_Help)" key="SOFTWARE\Policies\Octelium\Desktop" valueName="CheckForUpdates">
+      <parentCategory ref="OcteliumDesktop" />
+      <supportedOn ref="SUPPORTED_OcteliumDesktop" />
+      <enabledValue>
+        <decimal value="1" />
+      </enabledValue>
+      <disabledValue>
+        <decimal value="0" />
+      </disabledValue>
+    </policy>
+  </policies>
+</policyDefinitions>

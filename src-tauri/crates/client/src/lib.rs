@@ -18,6 +18,7 @@ pub mod macos;
 pub mod network;
 mod operation;
 pub mod options;
+pub mod policy;
 mod resolver;
 pub mod secret;
 pub mod service;

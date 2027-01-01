@@ -12,6 +12,7 @@ use octelium_client::api::daemonv1::{
 use octelium_client::auth::Callback;
 use octelium_client::connector::TunnelConnector;
 use octelium_client::db::Db;
+use octelium_client::policy::Policy;
 use octelium_client::service::{
     get_in_process_channel, ClientProvider, ClientService, API_MAJOR_VERSION,
 };
@@ -57,6 +58,7 @@ async fn test_in_process_channel() {
             tunnels: FakeTunnels::new(true),
             host: None,
         }),
+        policy: Arc::new(Policy::default),
     })
     .unwrap();
 

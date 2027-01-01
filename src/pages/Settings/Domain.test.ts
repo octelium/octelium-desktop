@@ -1,12 +1,15 @@
 import { useDomainState } from "@/features/daemon/hooks";
 import {
   ConnectionOptions,
+  ConnectionOptions_DNS_Mode,
   ConnectionOptions_ImplementationMode,
+  ConnectionOptions_L3Mode,
   ConnectionOptions_TunnelMode,
   DomainState,
 } from "@/gen/client/daemonv1";
 import { useAppSelector } from "@/utils/hooks";
 import { useAppInfo } from "@/utils/hooks/appInfo";
+import { usePolicy } from "@/utils/hooks/policy";
 import type { AppEngine } from "@/utils/native";
 import { MantineProvider } from "@mantine/core";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -31,6 +34,7 @@ vi.mock("@/features/daemon/actions", () => ({
 }));
 vi.mock("@/utils/hooks", () => ({ useAppSelector: vi.fn() }));
 vi.mock("@/utils/hooks/appInfo", () => ({ useAppInfo: vi.fn() }));
+vi.mock("@/utils/hooks/policy", () => ({ usePolicy: vi.fn() }));
 vi.mock("@/utils/resources", () => ({ listAllServices: vi.fn() }));
 
 const DAEMON_SETTINGS = [
@@ -60,6 +64,7 @@ const render = (engine: AppEngine, platform = "macos") => {
 };
 
 beforeEach(() => {
+  vi.mocked(usePolicy).mockReturnValue(undefined);
   vi.mocked(useAppSelector).mockReturnValue("example.com");
   vi.mocked(useDomainState).mockReturnValue(
     DomainState.create({ domain: "example.com" }),
@@ -171,4 +176,45 @@ test("Domain settings show the saved options that liboctelium does not support",
   expect(markup).toContain(title);
   expect(markup).toContain("Implementation mode, Hosted Services.");
   expect(render("daemon")).not.toContain(title);
+});
+
+test("Domain settings lock the managed settings", () => {
+  vi.mocked(useDomainState).mockReturnValue(
+    DomainState.create({
+      domain: "example.com",
+      settings: { domain: "example.com", autoConnect: true },
+    }),
+  );
+  const getInput = (markup: string, label: string) =>
+    markup.match(new RegExp(`<input[^>]*aria-label="${label}"[^>]*>`))?.[0];
+
+  const unmanaged = render("liboctelium");
+  expect(unmanaged).not.toContain("Managed by");
+  expect(getInput(unmanaged, "Auto connect")).toContain('checked=""');
+
+  vi.mocked(usePolicy).mockReturnValue({
+    isManaged: true,
+    organizationName: "Example",
+    requireBrowserSignIn: false,
+    autoConnect: false,
+    tunnelMode: ConnectionOptions_TunnelMode.QUICV0,
+    l3Mode: ConnectionOptions_L3Mode.BOTH,
+    dnsMode: ConnectionOptions_DNS_Mode.FULL,
+    errors: [],
+  });
+
+  const markup = render("liboctelium");
+  expect(markup.match(/Managed by Example/g)).toHaveLength(4);
+  expect(getInput(markup, "Auto connect")).not.toContain('checked=""');
+  for (const [label, value] of [
+    ["Tunnel mode", "QUIC"],
+    ["IP mode", "Dual stack"],
+    ["DNS mode", "Full DNS"],
+  ]) {
+    const input = getInput(markup, label);
+    expect(input).toContain(`value="${value}"`);
+    expect(input).toContain('disabled=""');
+  }
+
+  expect(render("daemon")).not.toContain("Managed by");
 });

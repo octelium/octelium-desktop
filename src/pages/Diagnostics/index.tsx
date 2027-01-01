@@ -2,6 +2,7 @@ import { SectionCard } from "@/components/Card";
 import CopyText from "@/components/CopyText";
 import InfoItem, { InfoGrid } from "@/components/InfoItem";
 import Label from "@/components/Label";
+import Notice from "@/components/Notice";
 import PageHeader from "@/components/PageHeader";
 import { toRFC3339 } from "@/utils";
 import {
@@ -15,9 +16,23 @@ import {
 } from "@/utils/daemon";
 import { useAppSelector } from "@/utils/hooks";
 import { useAppInfo } from "@/utils/hooks/appInfo";
+import { usePolicy } from "@/utils/hooks/policy";
+import {
+  getConnectionPolicy,
+  getManagedByLabel,
+  getPolicyItems,
+} from "@/utils/policy";
 import { currentAppVersion } from "@/utils/version";
 import { Button } from "@mantine/core";
-import { AppWindow, Check, ClipboardCopy, Cpu, Globe } from "lucide-react";
+import {
+  AlertTriangle,
+  AppWindow,
+  Check,
+  ClipboardCopy,
+  Cpu,
+  Globe,
+  Lock,
+} from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 const Mono = (props: { children?: React.ReactNode }) => (
@@ -33,6 +48,8 @@ const Diagnostics = () => {
   const error = useAppSelector((state) => state.daemon.error);
   const appInfo = useAppInfo();
   const isExtension = appInfo?.backend === "extension";
+  const policy = usePolicy();
+  const isPolicyEnforced = !!getConnectionPolicy(policy, appInfo?.engine);
   const [copied, setCopied] = useState(false);
   const timeoutRef = useRef<number | undefined>(undefined);
 
@@ -56,6 +73,9 @@ const Diagnostics = () => {
         instanceID: info?.instanceID,
         revision: status?.revision,
       },
+      policy: policy?.isManaged
+        ? { ...policy, isEnforced: isPolicyEnforced }
+        : undefined,
       domains: (status?.domains ?? []).map((itm) => ({
         domain: itm.domain,
         authentication: getAuthenticationStateLabel(itm.authentication?.state),
@@ -161,6 +181,45 @@ const Diagnostics = () => {
             <InfoItem title="Engine">{appInfo?.engine ?? "—"}</InfoItem>
           </InfoGrid>
         </SectionCard>
+
+        {policy?.isManaged && (
+          <SectionCard
+            title="Managed policy"
+            description={getManagedByLabel(policy)}
+            icon={<Lock size={14} strokeWidth={2.25} />}
+          >
+            {!isPolicyEnforced && (
+              <Notice
+                tone="amber"
+                className="mb-4"
+                icon={<AlertTriangle size={15} aria-hidden />}
+                title="Only applied by this application"
+              >
+                The daemon of this version does not enforce the policy. Auto
+                connect and the modes of the Connection are ignored.
+              </Notice>
+            )}
+            {policy.errors.length > 0 && (
+              <Notice
+                tone="amber"
+                className="mb-4"
+                icon={<AlertTriangle size={15} aria-hidden />}
+                title="The policy has invalid values"
+              >
+                {policy.errors.map((itm) => (
+                  <div key={itm}>{itm}</div>
+                ))}
+              </Notice>
+            )}
+            <InfoGrid>
+              {getPolicyItems(policy).map((itm) => (
+                <InfoItem key={itm.title} title={itm.title}>
+                  {itm.value}
+                </InfoItem>
+              ))}
+            </InfoGrid>
+          </SectionCard>
+        )}
 
         {(status?.domains ?? []).map((itm) => (
           <SectionCard

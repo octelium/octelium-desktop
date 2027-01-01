@@ -18,6 +18,8 @@ import {
 import { isAuthenticated, isConnected } from "@/utils/daemon";
 import { useAppSelector } from "@/utils/hooks";
 import { useAppInfo } from "@/utils/hooks/appInfo";
+import { usePolicy } from "@/utils/hooks/policy";
+import { getConnectionPolicy, getManagedByLabel } from "@/utils/policy";
 import { listAllServices } from "@/utils/resources";
 import {
   ActionIcon,
@@ -402,6 +404,11 @@ const DomainSettingsEditor = (props: {
     isLibOctelium,
     appInfo?.platform,
   );
+  const policy = getConnectionPolicy(usePolicy(), appInfo?.engine);
+  const getManagedBy = (value?: boolean | number | null) =>
+    value === undefined || value === null
+      ? undefined
+      : getManagedByLabel(policy);
 
   const current = state?.settings;
   const [settings, setSettings] = useState<DomainSettings>(() =>
@@ -422,8 +429,9 @@ const DomainSettingsEditor = (props: {
   });
 
   const options = settings.connectionOptions ?? ConnectionOptions.create();
+  const tunnelMode = policy?.tunnelMode ?? options.tunnelMode;
   const isTunOnly =
-    isLibOctelium && options.tunnelMode === ConnectionOptions_TunnelMode.QUICV0;
+    isLibOctelium && tunnelMode === ConnectionOptions_TunnelMode.QUICV0;
   const dns = options.dns ?? { mode: 0, enableLocalServer: false, localServerListenAddress: "" };
   const serviceOptions = options.serviceOptions ?? {
     serveAll: false,
@@ -551,10 +559,12 @@ const DomainSettingsEditor = (props: {
         <SettingRow
           title="Auto connect"
           description="Octelium connects this Cluster on its own whenever usable credentials are available. Disconnecting pauses it until Octelium starts again or you connect again."
+          managedBy={getManagedBy(policy?.autoConnect)}
         >
           <Switch
             aria-label="Auto connect"
-            checked={settings.autoConnect}
+            disabled={!!getManagedBy(policy?.autoConnect)}
+            checked={policy?.autoConnect ?? settings.autoConnect}
             onChange={(event) => {
               mutation.reset();
               setSettings({
@@ -568,13 +578,15 @@ const DomainSettingsEditor = (props: {
         <SettingRow
           title="Tunnel mode"
           description="Automatic lets Octelium choose the best tunnel for this host."
+          managedBy={getManagedBy(policy?.tunnelMode)}
         >
           <Select
             aria-label="Tunnel mode"
             className="w-[170px]"
             data={TUNNEL_MODES}
             allowDeselect={false}
-            value={String(options.tunnelMode)}
+            disabled={!!getManagedBy(policy?.tunnelMode)}
+            value={String(tunnelMode)}
             onChange={(value) => setOptions({ tunnelMode: Number(value) })}
           />
         </SettingRow>
@@ -582,13 +594,17 @@ const DomainSettingsEditor = (props: {
         <SettingRow
           title="DNS"
           description="Split DNS only resolves the names of this Cluster through Octelium."
+          managedBy={getManagedBy(policy?.dnsMode)}
         >
           <Select
             aria-label="DNS mode"
             className="w-[170px]"
             data={DNS_MODES}
             allowDeselect={false}
-            value={String(dns.mode || ConnectionOptions_DNS_Mode.DEFAULT)}
+            disabled={!!getManagedBy(policy?.dnsMode)}
+            value={String(
+              policy?.dnsMode ?? (dns.mode || ConnectionOptions_DNS_Mode.DEFAULT),
+            )}
             onChange={(value) =>
               setOptions({ dns: { ...dns, mode: Number(value) } })
             }
@@ -627,13 +643,15 @@ const DomainSettingsEditor = (props: {
                   ? "Automatic uses IPv6 only, or IPv4 only if the Cluster does not support IPv6."
                   : "Automatic prefers IPv6 only whenever this host supports IPv6."
               }
+              managedBy={getManagedBy(policy?.l3Mode)}
             >
               <Select
                 aria-label="IP mode"
                 className="w-[170px]"
                 data={L3_MODES}
                 allowDeselect={false}
-                value={String(options.l3Mode)}
+                disabled={!!getManagedBy(policy?.l3Mode)}
+                value={String(policy?.l3Mode ?? options.l3Mode)}
                 onChange={(value) => setOptions({ l3Mode: Number(value) })}
               />
             </SettingRow>

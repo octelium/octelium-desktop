@@ -30,6 +30,7 @@ use crate::job::Job;
 use crate::network::NetworkWatcher;
 use crate::operation::Operation;
 use crate::options::{canonicalize_domain, get_connect_options, normalize_connection_options};
+use crate::policy::{Policy, PolicySource};
 use crate::session::{
     get_access_token_expires_at, get_access_token_renew_at, has_valid_refresh_token,
     needs_new_access_token,
@@ -49,6 +50,7 @@ pub struct ClientOpts {
     pub channels: ChannelFactory,
     pub callback: Callback,
     pub connector: Arc<dyn Connector>,
+    pub policy: PolicySource,
 }
 
 #[derive(Clone)]
@@ -63,6 +65,7 @@ struct Inner {
     cluster: ClusterClient,
     callback: Callback,
     connector: Arc<dyn Connector>,
+    policy: PolicySource,
     network: NetworkWatcher,
     status: watch::Sender<GetStatusResponse>,
     closed: CancellationToken,
@@ -76,6 +79,7 @@ struct State {
     deletions: u64,
     domains: BTreeMap<String, Domain>,
     ops: HashMap<String, Operation>,
+    policy: Policy,
 }
 
 impl State {
@@ -185,6 +189,7 @@ impl Client {
                 cluster: ClusterClient::new(opts.channels),
                 callback: opts.callback,
                 connector: opts.connector,
+                policy: opts.policy,
                 network: NetworkWatcher::new(),
                 status: watch::Sender::new(GetStatusResponse::default()),
                 closed: CancellationToken::new(),
@@ -246,6 +251,15 @@ impl Client {
         let typ = req
             .r#type
             .ok_or_else(|| Error::invalid_argument("The authentication type is not set"))?;
+
+        let policy = self.get_policy();
+        policy.check_domain(&domain)?;
+        if policy.require_browser_sign_in && !matches!(typ, AuthenticateType::Browser(_)) {
+            return Err(Error::status(
+                Code::PermissionDenied,
+                "Your organization only allows signing in with the browser on this device",
+            ));
+        }
 
         match typ {
             AuthenticateType::Browser(_) => {
@@ -424,6 +438,7 @@ impl Client {
 
     fn finish_authenticate(&self, domain: &str, id: &str, ret: Result<()>) {
         let itm = self.get_stored_domain(domain);
+        let policy = self.get_policy();
 
         let ret = self.update(|st| {
             let mut ret = ret;
@@ -449,7 +464,7 @@ impl Client {
                         .filter(|err| err.code() != ErrorCode::OperationCanceled);
                 }
 
-                needs_connect = is_current && ret.is_ok() && d.needs_auto_connect();
+                needs_connect = is_current && ret.is_ok() && d.needs_auto_connect(&policy);
             }
 
             st.finish_operation(
@@ -545,11 +560,12 @@ impl Client {
     }
 
     pub fn auto_connect(&self) {
+        let policy = self.get_policy();
         let mut domains: Vec<String> = self
             .lock()
             .domains
             .values()
-            .filter(|itm| itm.needs_auto_connect())
+            .filter(|itm| itm.needs_auto_connect(&policy))
             .map(|itm| itm.domain.clone())
             .collect();
 
@@ -565,8 +581,10 @@ impl Client {
     }
 
     pub(crate) fn can_auto_connect(&self, domain: &str) -> bool {
+        let policy = self.get_policy();
+
         self.lock().domains.get(domain).is_some_and(|itm| {
-            itm.get_settings().auto_connect && itm.auth_state == AuthState::Authenticated
+            itm.is_auto_connect(&policy) && itm.auth_state == AuthState::Authenticated
         })
     }
 
@@ -585,6 +603,9 @@ impl Client {
 
         let domain = canonicalize_domain(domain)?;
         let is_remote = self.inner.connector.is_remote();
+
+        let policy = self.get_policy();
+        policy.check_domain(&domain)?;
 
         self.reconcile();
 
@@ -624,9 +645,10 @@ impl Client {
             }
 
             let settings = d.get_settings();
-            let opts = opts
+            let mut opts = opts
                 .or(settings.connection_options)
                 .unwrap_or_default();
+            policy.apply(&mut opts);
             get_connect_options(&opts)?;
             let opts = normalize_connection_options(&opts);
 
@@ -641,8 +663,9 @@ impl Client {
             d.last_err = None;
 
             let gen = d.conn_gen;
+            let auto_connect = d.is_auto_connect(&policy);
             let ret = st.get_operation(&id);
-            Ok((id, gen, opts, settings.auto_connect, ret))
+            Ok((id, gen, opts, auto_connect, ret))
         })?;
 
         let conn = Connect {
@@ -998,6 +1021,9 @@ impl Client {
         let settings =
             settings.ok_or_else(|| Error::invalid_argument("The settings are not set"))?;
 
+        let policy = self.get_policy();
+        policy.check_domain(&domain)?;
+
         get_connect_options(&settings.connection_options.clone().unwrap_or_default())?;
 
         self.add_domain(&domain)?;
@@ -1015,7 +1041,7 @@ impl Client {
         let needs_connect = self.try_update(|st| {
             let d = st.get_domain(&domain)?;
             d.settings = Some(ret.clone());
-            Ok(d.needs_auto_connect())
+            Ok(d.needs_auto_connect(&policy))
         })?;
 
         if needs_connect {
@@ -1025,7 +1051,7 @@ impl Client {
 
         self.inner
             .connector
-            .set_auto_connect(&domain, ret.auto_connect)
+            .set_auto_connect(&domain, policy.get_auto_connect(ret.auto_connect))
             .await
             .map_err(|err| {
                 Error::failed_precondition(format!(
@@ -1044,6 +1070,8 @@ impl Client {
         self.check_closed()?;
 
         let domain = canonicalize_domain(domain)?;
+        self.get_policy().check_domain(&domain)?;
+
         let auth_state = self.lock().get_domain(&domain)?.auth_state;
         if !matches!(
             auth_state,
@@ -1249,6 +1277,7 @@ impl Client {
         domain: &str,
     ) -> Result<(OwnedMutexGuard<()>, authv1::SessionToken)> {
         self.check_closed()?;
+        self.get_policy().check_domain(domain)?;
 
         let ret = match self.get_session(domain, false, None).await {
             Err(Error::AuthenticationRequired) => Err(Error::AuthenticationRequired),
@@ -1399,6 +1428,21 @@ impl Client {
         Ok(())
     }
 
+    fn get_policy(&self) -> Policy {
+        let ret = (self.inner.policy)();
+
+        let mut st = self.lock();
+        if st.policy != ret {
+            log::info!("The managed policy is {ret:?}");
+            for itm in &ret.errors {
+                log::warn!("The managed policy is invalid: {itm}");
+            }
+            st.policy = ret.clone();
+        }
+
+        ret
+    }
+
     fn lock(&self) -> MutexGuard<'_, State> {
         self.inner.state.lock().unwrap()
     }
@@ -1466,6 +1510,7 @@ impl Client {
                 return;
             }
         };
+        let policy = self.get_policy();
 
         self.update_if(|st| {
             if st.deletions != deletions {
@@ -1501,6 +1546,7 @@ impl Client {
                     ret |= d.set_authentication(None);
                 }
                 d.cancel_unauthenticated();
+                d.cancel_disallowed(&policy);
             }
 
             ret

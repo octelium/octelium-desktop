@@ -28,6 +28,8 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 
 pub use info::DeviceInfo;
+#[cfg(windows)]
+pub(crate) use windows::registry as windows_registry;
 
 use crate::api::authv1::register_authenticator_begin_request::pre_challenge;
 use crate::api::authv1::{DeviceProbe, DeviceProbeResult};

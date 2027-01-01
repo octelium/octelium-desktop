@@ -11,6 +11,7 @@ use octelium_client::db::Db;
 use octelium_client::device::HostDevice;
 use octelium_client::error::{Error, Result};
 use octelium_client::network::run_network_monitor;
+use octelium_client::policy::PolicySource;
 use octelium_client::secret::get_or_create_state_key;
 use octelium_client::service::ClientProvider;
 use octelium_client::tunnel::TunnelFactory;
@@ -55,6 +56,7 @@ struct Inner {
     owner_policy: OwnerPolicy,
     channels: ChannelFactory,
     tunnels: Arc<dyn TunnelFactory>,
+    policy: PolicySource,
     closed: CancellationToken,
     bound: Mutex<Option<Bound>>,
 }
@@ -73,6 +75,7 @@ impl Owner {
                 owner_policy: opts.owner_policy,
                 channels: opts.channels.clone(),
                 tunnels: opts.tunnels.clone(),
+                policy: opts.policy.clone(),
                 closed: CancellationToken::new(),
                 bound: Mutex::new(None),
             }),
@@ -148,6 +151,7 @@ impl Owner {
                 tunnels: self.inner.tunnels.clone(),
                 host: None,
             }),
+            policy: self.inner.policy.clone(),
         })?;
 
         let client = ret.clone();

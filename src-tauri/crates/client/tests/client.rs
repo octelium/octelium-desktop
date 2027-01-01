@@ -14,7 +14,7 @@ use octelium_client::api::daemonv1::authenticate_request::{
 };
 use octelium_client::api::daemonv1::authentication_status::State as AuthState;
 use octelium_client::api::daemonv1::connection_options::{
-    ImplementationMode as ImplementationModePb, L3Mode,
+    dns, ImplementationMode as ImplementationModePb, L3Mode, TunnelMode as TunnelModePb,
 };
 use octelium_client::api::daemonv1::connection_status::State as ConnState;
 use octelium_client::api::daemonv1::error::Code as ErrorCode;
@@ -37,6 +37,7 @@ use octelium_client::db::Db;
 use octelium_client::device::DeviceInfo;
 use octelium_client::error::Result;
 use octelium_client::network::NetworkState;
+use octelium_client::policy::Policy;
 use octelium_client::spec::TunnelSpec;
 use octelium_client::tunnel::{
     ImplementationMode, NetworkConfig, NetworkInfo, PacketHandler, TunnelError, TunnelErrorCode,
@@ -54,6 +55,7 @@ struct Env {
     cluster: Cluster,
     tunnels: Arc<FakeTunnels>,
     device: Arc<FakeDevice>,
+    policy: Arc<Mutex<Policy>>,
     dir: TempDir,
 }
 
@@ -67,17 +69,21 @@ impl Env {
             cluster: Cluster::new().await,
             tunnels,
             device: Arc::new(FakeDevice::default()),
+            policy: Arc::default(),
             dir: tempfile::tempdir().unwrap(),
         }
     }
 
     fn get_opts(&self) -> ClientOpts {
+        let policy = self.policy.clone();
+
         ClientOpts {
             db: Db::open(self.dir.path(), &[1; 32]).unwrap(),
             device: self.device.clone(),
             channels: self.cluster.channels(),
             callback: Callback::App,
             connector: self.connector(None),
+            policy: Arc::new(move || policy.lock().unwrap().clone()),
         }
     }
 
@@ -1211,6 +1217,7 @@ async fn test_drop() {
             tunnels: FakeTunnels::new(true),
             host: None,
         }),
+        policy: Arc::new(Policy::default),
     })
     .unwrap();
     let mut rx = c.subscribe();
@@ -1799,6 +1806,180 @@ async fn test_auto_connect() {
     wait_op(&c, &op).await;
     let op = c.authenticate(get_token_request()).await.unwrap();
     wait_op(&c, &op).await;
+    wait_conn(&c, ConnState::Connected).await;
+}
+
+#[tokio::test]
+async fn test_policy_cluster_domains() {
+    let env = Env::new().await;
+    let c = env.authenticated_client().await;
+    let op = c.connect(DOMAIN, None).unwrap();
+    wait_op(&c, &op).await;
+
+    env.policy.lock().unwrap().cluster_domains = Some(vec!["example.org".to_string()]);
+
+    for err in [
+        c.authenticate(get_token_request()).await.unwrap_err(),
+        c.connect(DOMAIN, None).unwrap_err(),
+        c.update_domain_settings(DOMAIN, Some(DomainSettings::default()))
+            .await
+            .unwrap_err(),
+        c.get_api_credential(DOMAIN, false).await.unwrap_err(),
+        c.list_authenticator(DOMAIN).await.unwrap_err(),
+    ] {
+        assert_eq!(err.code(), Some(Code::PermissionDenied));
+    }
+
+    wait_conn(&c, ConnState::Disconnected).await;
+    assert!(env.tunnels.last().is_closed());
+    let st = get_domain(&c);
+    assert_eq!(st.last_error.unwrap().code(), ErrorCode::PermissionDenied);
+    assert_eq!(st.authentication.unwrap().state(), AuthState::Authenticated);
+
+    env.policy.lock().unwrap().cluster_domains = Some(vec![DOMAIN.to_string()]);
+    let op = c.connect(DOMAIN, None).unwrap();
+    assert_eq!(wait_op(&c, &op).await.state(), OperationState::Succeeded);
+
+    env.policy.lock().unwrap().cluster_domains = Some(Vec::new());
+    assert_eq!(
+        c.connect("example.net", None).unwrap_err().code(),
+        Some(Code::PermissionDenied)
+    );
+    c.authenticate(AuthenticateRequest {
+        domain: "example.net".to_string(),
+        ..get_token_request()
+    })
+    .await
+    .unwrap_err();
+    assert_eq!(c.get_status().domains.len(), 1);
+
+    let op = c.logout(DOMAIN).unwrap();
+    assert_eq!(wait_op(&c, &op).await.state(), OperationState::Succeeded);
+    let op = c.delete_domain(DOMAIN).unwrap();
+    assert_eq!(wait_op(&c, &op).await.state(), OperationState::Succeeded);
+}
+
+#[tokio::test]
+async fn test_policy_require_browser_sign_in() {
+    let env = Env::new().await;
+    env.policy.lock().unwrap().require_browser_sign_in = true;
+    let c = env.client();
+
+    for req in [
+        get_token_request(),
+        get_request(AuthenticateType::Assertion(Assertion {
+            identity_provider_ref: None,
+            assertion: "assertion".to_string(),
+        })),
+    ] {
+        assert_eq!(
+            c.authenticate(req).await.unwrap_err().code(),
+            Some(Code::PermissionDenied)
+        );
+    }
+    assert!(c.get_status().domains.is_empty());
+
+    let op = c
+        .authenticate(get_request(AuthenticateType::Browser(Browser::default())))
+        .await
+        .unwrap();
+    assert_eq!(op.state(), OperationState::WaitingForUser);
+}
+
+#[tokio::test]
+async fn test_policy_connection_options() {
+    let env = Env::new().await;
+    let c = env.authenticated_client().await;
+    let settings = c
+        .update_domain_settings(
+            DOMAIN,
+            Some(DomainSettings {
+                connection_options: Some(ConnectionOptions {
+                    tunnel_mode: TunnelModePb::Quicv0 as i32,
+                    l3_mode: L3Mode::V6 as i32,
+                    mtu: 1300,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap();
+
+    *env.policy.lock().unwrap() = Policy {
+        tunnel_mode: Some(TunnelModePb::Wireguard),
+        l3_mode: Some(L3Mode::Both),
+        dns_mode: Some(dns::Mode::Disabled),
+        ..Default::default()
+    };
+
+    for opts in [
+        None,
+        Some(ConnectionOptions {
+            tunnel_mode: TunnelModePb::Quicv0 as i32,
+            mtu: 1300,
+            ..Default::default()
+        }),
+    ] {
+        let op = c.connect(DOMAIN, opts).unwrap();
+        assert_eq!(wait_op(&c, &op).await.state(), OperationState::Succeeded);
+
+        let st = get_domain(&c);
+        let opts = st.connection.unwrap().options.unwrap();
+        assert_eq!(opts.tunnel_mode(), TunnelModePb::Wireguard);
+        assert_eq!(opts.l3_mode(), L3Mode::Both);
+        assert_eq!(opts.dns.unwrap().mode(), dns::Mode::Disabled);
+        assert_eq!(opts.mtu, 1300);
+        assert_eq!(st.settings.unwrap(), settings);
+
+        let op = c.disconnect(DOMAIN).unwrap();
+        wait_op(&c, &op).await;
+    }
+}
+
+#[tokio::test]
+async fn test_policy_auto_connect() {
+    let env = Env::new().await;
+    env.policy.lock().unwrap().auto_connect = Some(true);
+    let c = env.authenticated_client().await;
+    wait_conn(&c, ConnState::Connected).await;
+    assert!(!get_domain(&c).settings.unwrap().auto_connect);
+
+    let op = c.disconnect(DOMAIN).unwrap();
+    assert_eq!(wait_op(&c, &op).await.state(), OperationState::Succeeded);
+    c.close().await;
+
+    let c = env.client();
+    c.auto_connect();
+    wait_conn(&c, ConnState::Connected).await;
+    let op = c.disconnect(DOMAIN).unwrap();
+    wait_op(&c, &op).await;
+
+    env.policy.lock().unwrap().auto_connect = Some(false);
+    let settings = c
+        .update_domain_settings(
+            DOMAIN,
+            Some(DomainSettings {
+                auto_connect: true,
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(settings.auto_connect);
+    c.auto_connect();
+    assert_eq!(conn_state(&c), ConnState::Disconnected);
+
+    *env.policy.lock().unwrap() = Policy {
+        cluster_domains: Some(vec!["example.org".to_string()]),
+        auto_connect: Some(true),
+        ..Default::default()
+    };
+    c.auto_connect();
+    assert_eq!(conn_state(&c), ConnState::Disconnected);
+
+    *env.policy.lock().unwrap() = Policy::default();
+    c.auto_connect();
     wait_conn(&c, ConnState::Connected).await;
 }
 

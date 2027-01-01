@@ -32,6 +32,7 @@ use octelium_client::api::daemonv1::{
 use octelium_client::api::metav1::DualStackNetwork;
 use octelium_client::api::userv1::{gateway, Dns, Gateway};
 use octelium_client::liboctelium::{LibOctelium, Library, Platform};
+use octelium_client::policy::Policy;
 use octelium_daemon::{Opts, OwnerPolicy};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -212,6 +213,7 @@ async fn test_liboctelium() {
                 lib: Library::open(&lib).unwrap(),
                 platform: Platform::Native,
             }),
+            policy: Arc::new(Policy::default),
             on_ready: Box::new(|| {}),
         },
         cancel.clone(),

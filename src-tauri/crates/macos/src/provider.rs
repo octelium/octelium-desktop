@@ -24,6 +24,7 @@ use octelium_client::device::HostDevice;
 use octelium_client::error::{Error, Result};
 use octelium_client::liboctelium::{get_library_path, LibOctelium, Library, Platform};
 use octelium_client::network::run_network_monitor;
+use octelium_client::policy::get_host_policy;
 use octelium_client::secret::get_state_key;
 use octelium_client::spec::TunnelSpec;
 use octelium_client::tunnel::{PacketHandler, TunnelHost};
@@ -416,6 +417,7 @@ fn new_client(host: Arc<dyn TunnelHost>) -> std::result::Result<Client, VpnError
             }),
             host: Some(host),
         }),
+        policy: Arc::new(get_host_policy),
     })
     .map_err(get_state_err)
 }

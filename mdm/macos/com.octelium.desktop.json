@@ -1,0 +1,78 @@
+{
+  "$schema": "http://json-schema.org/draft-04/schema#",
+  "title": "Octelium Desktop (com.octelium.desktop)",
+  "description": "Policies of the Octelium Desktop application. A setting that is not configured is left to the user.",
+  "type": "object",
+  "properties": {
+    "OrganizationName": {
+      "title": "Organization name",
+      "description": "The name of your organization that is shown to the users of managed devices.",
+      "property_order": 5,
+      "type": "string"
+    },
+    "ClusterDomains": {
+      "title": "Allowed Cluster domains",
+      "description": "The only Cluster domains that users can sign in and connect to. The first domain is selected by default.",
+      "property_order": 10,
+      "type": "array",
+      "items": {
+        "title": "Cluster domain",
+        "type": "string"
+      }
+    },
+    "RequireBrowserSignIn": {
+      "title": "Require signing in with the browser",
+      "description": "Deny signing in with authentication Tokens and assertions.",
+      "property_order": 15,
+      "type": "boolean"
+    },
+    "AutoConnect": {
+      "title": "Auto connect",
+      "description": "Connect after the user signs in and whenever Octelium starts. Users can still disconnect.",
+      "property_order": 20,
+      "type": "boolean"
+    },
+    "TunnelMode": {
+      "title": "Tunnel mode",
+      "description": "The tunnel mode of every Connection.",
+      "property_order": 25,
+      "type": "string",
+      "enum": ["WIREGUARD", "QUICV0"],
+      "options": {
+        "enum_titles": ["WireGuard", "QUIC"]
+      }
+    },
+    "L3Mode": {
+      "title": "IP mode",
+      "description": "The IP mode of every Connection.",
+      "property_order": 30,
+      "type": "string",
+      "enum": ["BOTH", "V4", "V6"],
+      "options": {
+        "enum_titles": ["Dual stack", "IPv4 only", "IPv6 only"]
+      }
+    },
+    "DNSMode": {
+      "title": "DNS mode",
+      "description": "The DNS mode of every Connection. Split DNS only resolves the names of the Cluster through Octelium.",
+      "property_order": 35,
+      "type": "string",
+      "enum": ["DEFAULT", "FULL", "DISABLED"],
+      "options": {
+        "enum_titles": ["Split DNS", "Full DNS", "Disabled"]
+      }
+    },
+    "LaunchAtLogin": {
+      "title": "Launch at login",
+      "description": "Start Octelium Desktop when the user logs in to this Mac. It is applied to each user once they open Octelium Desktop for the first time.",
+      "property_order": 40,
+      "type": "boolean"
+    },
+    "CheckForUpdates": {
+      "title": "Check for updates",
+      "description": "Check GitHub for newer releases. Octelium Desktop never installs updates on its own.",
+      "property_order": 45,
+      "type": "boolean"
+    }
+  }
+}

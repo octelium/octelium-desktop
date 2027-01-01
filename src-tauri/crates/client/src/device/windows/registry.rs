@@ -103,7 +103,7 @@ impl Key {
         Ok((typ, len))
     }
 
-    fn get_value(&self, name: &str) -> io::Result<(u32, Vec<u8>)> {
+    pub fn get_value(&self, name: &str) -> io::Result<(u32, Vec<u8>)> {
         let (_, mut len) = self.get_info(name)?;
 
         loop {
@@ -202,14 +202,14 @@ fn get_wide(arg: &[u8]) -> Vec<u16> {
         .collect()
 }
 
-fn get_string(arg: &[u8]) -> String {
+pub fn get_string(arg: &[u8]) -> String {
     let ret = get_wide(arg);
     let len = ret.iter().position(|itm| *itm == 0).unwrap_or(ret.len());
 
     String::from_utf16_lossy(&ret[..len])
 }
 
-fn get_strings(arg: &[u8]) -> Vec<String> {
+pub fn get_strings(arg: &[u8]) -> Vec<String> {
     let ret = get_wide(arg);
     let ret = ret.strip_suffix(&[0]).unwrap_or(&ret);
     let ret = ret.strip_suffix(&[0]).unwrap_or(ret);

@@ -29,7 +29,10 @@ import {
   isConnectionBusy,
 } from "@/utils/daemon";
 import { useAppSelector } from "@/utils/hooks";
+import { useAppInfo } from "@/utils/hooks/appInfo";
+import { usePolicy } from "@/utils/hooks/policy";
 import { openLoginURL } from "@/utils/native";
+import { getConnectionPolicy, isDomainAllowed } from "@/utils/policy";
 import { ActionIcon, Button, Menu } from "@mantine/core";
 import { useMutation } from "@tanstack/react-query";
 import {
@@ -44,10 +47,11 @@ import {
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 
-const AddCluster = (props: { hasClusters: boolean }) => {
+const AddCluster = (props: { hasClusters: boolean; domains?: string[] }) => {
   return (
     <ClusterSignIn
       compact
+      domains={props.domains}
       title={props.hasClusters ? "Add another Cluster" : "Add a Cluster"}
       description={
         props.hasClusters
@@ -69,6 +73,11 @@ const ClusterItem = (props: { item: DomainState }) => {
   const [confirm, setConfirm] = useState<"logout" | "delete" | undefined>(
     undefined,
   );
+  const policy = usePolicy();
+  const isAllowed = isDomainAllowed(policy, item.domain);
+  const autoConnect =
+    getConnectionPolicy(policy, useAppInfo()?.engine)?.autoConnect ??
+    item.settings?.autoConnect;
 
   const mutation = useMutation({
     mutationFn: async (action: "connect" | "disconnect" | "logout" | "delete") => {
@@ -115,6 +124,7 @@ const ClusterItem = (props: { item: DomainState }) => {
           <button
             type="button"
             className="group flex min-w-0 flex-1 items-center gap-3 rounded-lg text-left outline-none focus-visible:ring-2 focus-visible:ring-focus"
+            disabled={!isAllowed}
             onClick={() => {
               selectDomain(item.domain);
               navigate("/connection");
@@ -157,8 +167,11 @@ const ClusterItem = (props: { item: DomainState }) => {
                     {getConnectionStateLabel(item.connection?.state)}
                   </Label>
                 )}
-                {item.settings?.autoConnect && (
+                {isAllowed && autoConnect && (
                   <Label tone="slate">Auto connect</Label>
+                )}
+                {!isAllowed && (
+                  <Label tone="amber">Not allowed by your organization</Label>
                 )}
               </span>
             </span>
@@ -179,7 +192,7 @@ const ClusterItem = (props: { item: DomainState }) => {
               ) : (
                 <Button
                   size="xs"
-                  disabled={!canConnect(item)}
+                  disabled={!canConnect(item) || !isAllowed}
                   loading={mutation.isPending && mutation.variables === "connect"}
                   leftSection={<PlugZap size={13} aria-hidden />}
                   onClick={() => mutation.mutate("connect")}
@@ -190,7 +203,9 @@ const ClusterItem = (props: { item: DomainState }) => {
             ) : (
               <Button
                 size="xs"
-                disabled={isConnectionBusy(item) || mutation.isPending}
+                disabled={
+                  isConnectionBusy(item) || mutation.isPending || !isAllowed
+                }
                 loading={mutationAuth.isPending}
                 leftSection={<LogIn size={13} aria-hidden />}
                 onClick={() => mutationAuth.mutate()}
@@ -274,6 +289,10 @@ const ClusterItem = (props: { item: DomainState }) => {
 const Clusters = (props: { embedded?: boolean }) => {
   const status = useAppSelector((state) => state.daemon.status);
   const domains = status?.domains ?? [];
+  const newDomains = usePolicy()?.clusterDomains?.filter(
+    (domain) => !domains.some((itm) => itm.domain === domain),
+  );
+  const canAdd = !newDomains || newDomains.length > 0 || domains.length < 1;
 
   return (
     <div className="w-full">
@@ -293,7 +312,9 @@ const Clusters = (props: { embedded?: boolean }) => {
           </ul>
         )}
 
-        <AddCluster hasClusters={domains.length > 0} />
+        {canAdd && (
+          <AddCluster hasClusters={domains.length > 0} domains={newDomains} />
+        )}
       </div>
     </div>
   );

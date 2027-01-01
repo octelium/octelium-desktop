@@ -11,6 +11,7 @@ use crate::api::daemonv1::{
 use crate::auth::WebAuthenticator;
 use crate::error::Error;
 use crate::job::Job;
+use crate::policy::Policy;
 use crate::session::{get_refresh_token_expires_at, has_valid_refresh_token};
 
 pub struct Domain {
@@ -99,8 +100,13 @@ impl Domain {
         })
     }
 
-    pub fn needs_auto_connect(&self) -> bool {
-        self.settings.as_ref().is_some_and(|itm| itm.auto_connect)
+    pub fn is_auto_connect(&self, policy: &Policy) -> bool {
+        policy.is_domain_allowed(&self.domain)
+            && policy.get_auto_connect(self.settings.as_ref().is_some_and(|itm| itm.auto_connect))
+    }
+
+    pub fn needs_auto_connect(&self, policy: &Policy) -> bool {
+        self.is_auto_connect(policy)
             && !self.is_deleting
             && self.auth_state == AuthState::Authenticated
             && self.conn_state == ConnState::Disconnected
@@ -113,6 +119,12 @@ impl Domain {
 
         if let Some(job) = &self.conn_job {
             job.cancel(Some(Error::AuthenticationRequired));
+        }
+    }
+
+    pub fn cancel_disallowed(&self, policy: &Policy) {
+        if let (Some(job), Err(err)) = (&self.conn_job, policy.check_domain(&self.domain)) {
+            job.cancel(Some(err));
         }
     }
 

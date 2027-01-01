@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use octelium_client::cluster::get_channel_factory;
 use octelium_client::liboctelium::{get_library_path, LibOctelium, Library, Platform};
+use octelium_client::policy::get_host_policy;
 use octelium_daemon::Opts;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::AbortOnDropHandle;
@@ -65,6 +66,7 @@ pub fn run(
             lib: lib.clone(),
             platform: Platform::Native,
         }),
+        policy: Arc::new(get_host_policy),
         on_ready: Box::new(on_ready),
     };
 

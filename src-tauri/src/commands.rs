@@ -1,5 +1,6 @@
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine;
+use octelium_client::policy::{get_host_policy, Policy};
 use octelium_grpc::{Error as GrpcError, Target};
 use serde::{Deserialize, Serialize};
 use tauri::ipc::Channel;
@@ -93,6 +94,40 @@ pub struct AppInfo {
     pub engine: String,
     pub backend: String,
     pub daemon_address: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PolicyInfo {
+    pub is_managed: bool,
+    pub organization_name: Option<String>,
+    pub cluster_domains: Option<Vec<String>>,
+    pub require_browser_sign_in: bool,
+    pub auto_connect: Option<bool>,
+    pub tunnel_mode: Option<i32>,
+    pub l3_mode: Option<i32>,
+    pub dns_mode: Option<i32>,
+    pub launch_at_login: Option<bool>,
+    pub check_for_updates: Option<bool>,
+    pub errors: Vec<String>,
+}
+
+impl From<Policy> for PolicyInfo {
+    fn from(arg: Policy) -> Self {
+        Self {
+            is_managed: arg.is_managed(),
+            organization_name: arg.organization_name,
+            cluster_domains: arg.cluster_domains,
+            require_browser_sign_in: arg.require_browser_sign_in,
+            auto_connect: arg.auto_connect,
+            tunnel_mode: arg.tunnel_mode.map(Into::into),
+            l3_mode: arg.l3_mode.map(Into::into),
+            dns_mode: arg.dns_mode.map(Into::into),
+            launch_at_login: arg.launch_at_login,
+            check_for_updates: arg.check_for_updates,
+            errors: arg.errors,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -261,6 +296,11 @@ pub async fn get_app_info<R: Runtime>(
 }
 
 #[tauri::command(rename_all = "camelCase")]
+pub async fn get_policy() -> PolicyInfo {
+    get_host_policy().into()
+}
+
+#[tauri::command(rename_all = "camelCase")]
 pub async fn get_system_theme<R: Runtime>(app: AppHandle<R>) -> Option<tauri::Theme> {
     #[cfg(target_os = "linux")]
     {
@@ -402,6 +442,8 @@ pub async fn quit_app<R: Runtime>(app: AppHandle<R>) -> Result<(), CommandError>
 
 #[cfg(test)]
 mod tests {
+    use octelium_client::api::daemonv1::connection_options::{dns, L3Mode, TunnelMode};
+
     use super::*;
 
     #[test]
@@ -429,6 +471,30 @@ mod tests {
         ] {
             assert_eq!(get_unary_timeout(&format!("{service}/{method}")), timeout);
         }
+    }
+
+    #[test]
+    fn test_policy_info() {
+        let get_info = |arg: Policy| serde_json::to_value(PolicyInfo::from(arg)).unwrap();
+
+        let ret = get_info(Policy::default());
+        assert_eq!(ret["isManaged"], false);
+        assert_eq!(ret["autoConnect"], serde_json::Value::Null);
+
+        let ret = get_info(Policy {
+            cluster_domains: Some(vec!["example.com".to_string()]),
+            auto_connect: Some(false),
+            tunnel_mode: Some(TunnelMode::Quicv0),
+            l3_mode: Some(L3Mode::Both),
+            dns_mode: Some(dns::Mode::Full),
+            ..Default::default()
+        });
+        assert_eq!(ret["isManaged"], true);
+        assert_eq!(ret["clusterDomains"], serde_json::json!(["example.com"]));
+        assert_eq!(ret["autoConnect"], false);
+        assert_eq!(ret["tunnelMode"], TunnelMode::Quicv0 as i32);
+        assert_eq!(ret["l3Mode"], L3Mode::Both as i32);
+        assert_eq!(ret["dnsMode"], dns::Mode::Full as i32);
     }
 
     #[test]

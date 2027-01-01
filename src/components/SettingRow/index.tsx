@@ -1,9 +1,11 @@
+import { Lock } from "lucide-react";
 import type { ReactNode } from "react";
 import { twMerge } from "@/utils/tailwind";
 
 const SettingRow = (props: {
   title: string;
   description?: ReactNode;
+  managedBy?: string;
   children?: ReactNode;
   className?: string;
 }) => (
@@ -18,6 +20,12 @@ const SettingRow = (props: {
       {props.description && (
         <div className="mt-0.5 text-xs leading-5 text-muted">
           {props.description}
+        </div>
+      )}
+      {props.managedBy && (
+        <div className="mt-1 flex items-center gap-1.5 text-xs font-medium text-body">
+          <Lock size={11} className="flex-none" aria-hidden />
+          {props.managedBy}
         </div>
       )}
     </div>

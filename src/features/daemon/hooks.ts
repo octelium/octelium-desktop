@@ -8,6 +8,8 @@ import {
   selectDomain,
 } from "@/utils/daemon";
 import { useAppDispatch, useAppSelector } from "@/utils/hooks";
+import { usePolicy } from "@/utils/hooks/policy";
+import { selectAllowedDomain } from "@/utils/policy";
 import { clearDomainSession } from "@/utils/session";
 import { getRpcError } from "@/utils/transport";
 import { useQuery } from "@tanstack/react-query";
@@ -103,13 +105,17 @@ export const useSelectedDomain = () => {
     (state) => state.prefs.prefs.primaryDomain,
   );
   const isLoaded = useAppSelector((state) => state.prefs.isLoaded);
+  const policy = usePolicy();
 
   useEffect(() => {
     if (!isLoaded) {
       return;
     }
 
-    const next = primaryDomain ?? selectDomain(status, selected);
+    const next = selectAllowedDomain(
+      policy,
+      primaryDomain ?? selectDomain(status, selected),
+    );
     if (next === selected) {
       return;
     }
@@ -118,7 +124,7 @@ export const useSelectedDomain = () => {
     if (!primaryDomain && next) {
       dispatch(setPrimaryDomain({ domain: next }));
     }
-  }, [dispatch, isLoaded, primaryDomain, selected, status]);
+  }, [dispatch, isLoaded, policy, primaryDomain, selected, status]);
 
   return selected;
 };

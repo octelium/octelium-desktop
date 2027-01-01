@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="utf-8"?>
+<policyDefinitionResources xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" revision="1.0" schemaVersion="1.0" xmlns="http://schemas.microsoft.com/GroupPolicy/2006/07/PolicyDefinitions">
+  <displayName>Octelium Desktop</displayName>
+  <description>Policies of the Octelium Desktop application</description>
+  <resources>
+    <stringTable>
+      <string id="SUPPORTED_OcteliumDesktop">Octelium Desktop</string>
+      <string id="Octelium">Octelium</string>
+      <string id="OcteliumDesktop">Octelium Desktop</string>
+      <string id="OrganizationName">Organization name</string>
+      <string id="OrganizationName_Help">The name of your organization that is shown to the users of managed devices.
+
+If you enable this policy, Octelium Desktop shows that it is managed by this organization.
+
+If you disable or do not configure this policy, Octelium Desktop shows a generic text instead.</string>
+      <string id="ClusterDomains">Allowed Cluster domains</string>
+      <string id="ClusterDomains_Help">The Octelium Cluster domains that can be used on this device, for example: example.com
+
+If you enable this policy, users can only sign in and connect to these domains. The first domain is selected by default. Use commas in order to separate multiple domains.
+
+If you disable or do not configure this policy, users can enter any Cluster domain.
+
+Users cannot sign in or connect to any Cluster if none of the domains is valid.</string>
+      <string id="RequireBrowserSignIn">Require signing in with the browser</string>
+      <string id="RequireBrowserSignIn_Help">If you enable this policy, users can only sign in through the Cluster Portal in their browser. Signing in with authentication Tokens and assertions is denied.
+
+If you disable or do not configure this policy, users can choose how to sign in.</string>
+      <string id="AutoConnect">Auto connect</string>
+      <string id="AutoConnect_Help">If you enable this policy, Octelium connects on its own after the user signs in and whenever Octelium starts. Users can still disconnect.
+
+If you disable this policy, users always have to connect on their own.
+
+If you do not configure this policy, users can choose whether to auto connect.</string>
+      <string id="TunnelMode">Tunnel mode</string>
+      <string id="TunnelMode_Help">If you enable this policy, every Connection uses the selected tunnel mode.
+
+If you disable or do not configure this policy, users can choose the tunnel mode.</string>
+      <string id="TunnelMode_WireGuard">WireGuard</string>
+      <string id="TunnelMode_QUIC">QUIC</string>
+      <string id="L3Mode">IP mode</string>
+      <string id="L3Mode_Help">If you enable this policy, every Connection uses the selected IP mode.
+
+If you disable or do not configure this policy, users can choose the IP mode.</string>
+      <string id="L3Mode_Both">Dual stack</string>
+      <string id="L3Mode_V4">IPv4 only</string>
+      <string id="L3Mode_V6">IPv6 only</string>
+      <string id="DNSMode">DNS mode</string>
+      <string id="DNSMode_Help">If you enable this policy, every Connection uses the selected DNS mode. Split DNS only resolves the names of the Cluster through Octelium.
+
+If you disable or do not configure this policy, users can choose the DNS mode.</string>
+      <string id="DNSMode_Default">Split DNS</string>
+      <string id="DNSMode_Full">Full DNS</string>
+      <string id="DNSMode_Disabled">Disabled</string>
+      <string id="LaunchAtLogin">Launch at login</string>
+      <string id="LaunchAtLogin_Help">If you enable this policy, Octelium Desktop starts when the user signs in to Windows.
+
+If you disable this policy, Octelium Desktop does not start when the user signs in to Windows.
+
+If you do not configure this policy, users can choose whether to launch Octelium Desktop at login.
+
+This policy is applied to each user once they open Octelium Desktop for the first time.</string>
+      <string id="CheckForUpdates">Check for updates</string>
+      <string id="CheckForUpdates_Help">If you disable this policy, Octelium Desktop does not check GitHub for newer releases.
+
+If you enable or do not configure this policy, Octelium Desktop shows whether a newer release is available. Octelium Desktop never installs updates on its own.</string>
+    </stringTable>
+    <presentationTable>
+      <presentation id="OrganizationName">
+        <textBox refId="OrganizationName_Value">
+          <label>Organization name:</label>
+        </textBox>
+      </presentation>
+      <presentation id="ClusterDomains">
+        <textBox refId="ClusterDomains_Value">
+          <label>Cluster domains:</label>
+        </textBox>
+      </presentation>
+      <presentation id="TunnelMode">
+        <dropdownList refId="TunnelMode_Value" defaultItem="0">Tunnel mode:</dropdownList>
+      </presentation>
+      <presentation id="L3Mode">
+        <dropdownList refId="L3Mode_Value" defaultItem="0">IP mode:</dropdownList>
+      </presentation>
+      <presentation id="DNSMode">
+        <dropdownList refId="DNSMode_Value" defaultItem="0">DNS mode:</dropdownList>
+      </presentation>
+    </presentationTable>
+  </resources>
+</policyDefinitionResources>

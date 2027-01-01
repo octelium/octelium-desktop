@@ -7,11 +7,13 @@ import { getErrorMessage } from "@/features/daemon/actions";
 import { setPrefs } from "@/features/prefs/slice";
 import { useAppDispatch, useAppSelector } from "@/utils/hooks";
 import { useAppInfo } from "@/utils/hooks/appInfo";
+import { usePolicy } from "@/utils/hooks/policy";
 import {
   getLaunchAtLogin,
   isNative,
   setLaunchAtLogin as saveLaunchAtLogin,
 } from "@/utils/native";
+import { getManagedByLabel } from "@/utils/policy";
 import type { Prefs, ThemeMode } from "@/utils/prefs";
 import { PRIVACY_POLICY_URL } from "@/utils/privacy";
 import {
@@ -76,9 +78,17 @@ const AppSettings = () => {
   const prefsError = useAppSelector((state) => state.prefs.error);
   const [error, setError] = useState<string | undefined>(undefined);
   const appInfo = useAppInfo();
+  const policy = usePolicy();
+  const launchAtLogin = policy?.launchAtLogin ?? prefs.launchAtLogin;
+  const isLaunchAtLoginManaged = typeof policy?.launchAtLogin === "boolean";
+  const needsUpdateCheck =
+    !isNative() ||
+    (appInfo?.backend === "daemon" &&
+      !!policy &&
+      policy.checkForUpdates !== false);
   const latestVersionQuery = useQuery({
     queryKey: ["github", "octelium-desktop", "latest-release"],
-    enabled: !isNative() || appInfo?.backend === "daemon",
+    enabled: needsUpdateCheck,
     queryFn: getLatestAppVersion,
     staleTime: 6 * 60 * 60 * 1000,
     retry: false,
@@ -186,10 +196,14 @@ const AppSettings = () => {
             <SettingRow
               title="Launch at login"
               description="Start the Octelium application when you sign in to this machine."
+              managedBy={
+                isLaunchAtLoginManaged ? getManagedByLabel(policy) : undefined
+              }
             >
               <Switch
                 aria-label="Launch at login"
-                checked={prefs.launchAtLogin}
+                disabled={isLaunchAtLoginManaged}
+                checked={launchAtLogin}
                 onChange={(event) =>
                   void setLaunchAtLogin(event.currentTarget.checked)
                 }
@@ -304,7 +318,7 @@ const AppSettings = () => {
               </ExternalLink>
             </SettingRow>
 
-            {latestVersionQuery.data && (
+            {needsUpdateCheck && latestVersionQuery.data && (
               <SettingRow
                 title="Latest release"
                 description={

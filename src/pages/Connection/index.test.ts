@@ -33,6 +33,7 @@ vi.mock("@/features/daemon/hooks", () => ({
   useSelectDomain: vi.fn(),
 }));
 vi.mock("@/utils/hooks", () => ({ useAppSelector: vi.fn() }));
+vi.mock("@/utils/hooks/policy", () => ({ usePolicy: vi.fn() }));
 vi.mock("@/utils/native", () => ({ openLoginURL: vi.fn() }));
 vi.mock("@/features/daemon/actions", () => ({
   authenticateBrowser: vi.fn(),

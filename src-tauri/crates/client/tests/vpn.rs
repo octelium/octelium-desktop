@@ -8,6 +8,7 @@ use octelium_client::api::daemonv1::authenticate_request::{
     AuthenticationToken, Type as AuthenticateType,
 };
 use octelium_client::api::daemonv1::authentication_status::State as AuthState;
+use octelium_client::api::daemonv1::connection_options::L3Mode;
 use octelium_client::api::daemonv1::connection_status::State as ConnState;
 use octelium_client::api::daemonv1::error::Code as ErrorCode;
 use octelium_client::api::daemonv1::operation::{State as OperationState, Type as OperationType};
@@ -19,6 +20,7 @@ use octelium_client::auth::Callback;
 use octelium_client::connector::{Connector, TunnelConnector};
 use octelium_client::db::Db;
 use octelium_client::error::Result;
+use octelium_client::policy::{Policy, PolicySource};
 use octelium_client::tunnel::TunnelState;
 use octelium_client::vpn::{
     handle_message, run_tunnel, run_vpn_monitor, Provider, Vpn, VpnConnector, VpnError,
@@ -48,6 +50,7 @@ struct FakeVpn {
     is_stop_denied: Mutex<bool>,
     is_unresponsive: Mutex<bool>,
     starts: Mutex<Vec<(ConnectionOptions, bool)>>,
+    policy: Mutex<Policy>,
 }
 
 struct FakeProvider {
@@ -81,6 +84,11 @@ impl Provider for FakeProvider {
 }
 
 impl FakeVpn {
+    fn get_policy_source(self: &Arc<Self>) -> PolicySource {
+        let vpn = self.clone();
+        Arc::new(move || vpn.policy.lock().unwrap().clone())
+    }
+
     fn set_state(&self, state: VpnState) {
         self.status.send_modify(|itm| itm.state = state);
     }
@@ -95,6 +103,7 @@ impl FakeVpn {
                 tunnels: self.tunnels.clone(),
                 host: None,
             }),
+            policy: self.get_policy_source(),
         })
         .unwrap();
 
@@ -215,6 +224,7 @@ impl Env {
                 is_stop_denied: Mutex::default(),
                 is_unresponsive: Mutex::default(),
                 starts: Mutex::default(),
+                policy: Mutex::default(),
             }),
             cluster,
             dir,
@@ -232,6 +242,7 @@ impl Env {
             channels: self.cluster.channels(),
             callback: Callback::App,
             connector: self.connector(),
+            policy: self.vpn.get_policy_source(),
         })
         .unwrap()
     }
@@ -733,6 +744,43 @@ async fn test_vpn_launch_auto_connect() {
     env.vpn.status.send_modify(|itm| itm.is_on_demand = true);
 
     launch();
+    wait_for(|| (!env.is_on_demand()).then_some(())).await;
+    assert!(!env.is_active());
+}
+
+#[tokio::test]
+async fn test_vpn_policy() {
+    let env = Env::new(true).await;
+    *env.vpn.policy.lock().unwrap() = Policy {
+        auto_connect: Some(true),
+        l3_mode: Some(L3Mode::V4),
+        ..Default::default()
+    };
+
+    let c = env.authenticated_client().await;
+    wait_conn(&c, ConnState::Connected).await;
+    assert!(env.is_on_demand());
+    {
+        let starts = env.vpn.starts.lock().unwrap();
+        assert_eq!(starts[0].0.l3_mode(), L3Mode::V4);
+        assert!(starts[0].1);
+    }
+
+    c.update_domain_settings(DOMAIN, Some(DomainSettings::default()))
+        .await
+        .unwrap();
+    assert!(env.is_on_demand());
+
+    env.vpn.policy.lock().unwrap().cluster_domains = Some(vec!["example.org".to_string()]);
+    wait_conn(&c, ConnState::Disconnected).await;
+    assert!(!env.is_active());
+    c.close().await;
+
+    env.vpn.status.send_modify(|itm| itm.is_on_demand = true);
+    tokio::spawn(run_vpn_monitor(
+        env.client(),
+        Arc::new(SharedVpn(env.vpn.clone())),
+    ));
     wait_for(|| (!env.is_on_demand()).then_some(())).await;
     assert!(!env.is_active());
 }

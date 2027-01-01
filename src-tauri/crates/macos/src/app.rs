@@ -9,6 +9,7 @@ use octelium_client::db::Db;
 use octelium_client::device::HostDevice;
 use octelium_client::error::{Error, Result};
 use octelium_client::network::run_network_monitor;
+use octelium_client::policy::get_host_policy;
 use octelium_client::secret::get_or_create_state_key;
 use octelium_client::service::{get_in_process_channel, ClientProvider, ClientService};
 use octelium_client::vpn::{run_vpn_monitor, VpnConnector};
@@ -129,6 +130,7 @@ async fn new_client(user_agent: &str) -> Result<Client> {
         channels: get_channel_factory(user_agent),
         callback: Callback::App,
         connector: Arc::new(VpnConnector::new(vpn.clone())),
+        policy: Arc::new(get_host_policy),
     })?;
 
     tokio::spawn(run_vpn_monitor(ret.clone(), vpn));

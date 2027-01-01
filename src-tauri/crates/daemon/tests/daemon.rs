@@ -23,6 +23,7 @@ use octelium_client::api::daemonv1::{
     UpdateDomainSettingsRequest, WatchStatusRequest,
 };
 use octelium_client::error::Result;
+use octelium_client::policy::Policy;
 use octelium_daemon::{Opts, OwnerPolicy, User};
 use tempfile::TempDir;
 use tokio::task::JoinHandle;
@@ -74,6 +75,7 @@ impl Env {
             version: "1.2.3".to_string(),
             channels: self.cluster.channels(),
             tunnels: self.tunnels.clone(),
+            policy: Arc::new(Policy::default),
             on_ready: Box::new(move || {
                 starts.fetch_add(1, Ordering::SeqCst);
             }),
@@ -296,6 +298,44 @@ async fn test_daemon_restart() {
         })
         .await;
     wait_for(|| (env.tunnels.len() == 2).then_some(())).await;
+    daemon.stop().await;
+}
+
+#[tokio::test]
+async fn test_daemon_policy() {
+    let env = Env::new().await;
+    let (daemon, mut c) = env
+        .run(Opts {
+            policy: Arc::new(|| Policy {
+                cluster_domains: Some(vec![DOMAIN.to_string()]),
+                auto_connect: Some(true),
+                ..Default::default()
+            }),
+            ..env.get_opts()
+        })
+        .await;
+
+    let err = c
+        .authenticate(AuthenticateRequest {
+            domain: "example.org".to_string(),
+            ..get_token_request()
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), Code::PermissionDenied);
+
+    c.authenticate(get_token_request()).await.unwrap();
+    let mut stream = c
+        .watch_status(WatchStatusRequest {})
+        .await
+        .unwrap()
+        .into_inner();
+    let ret = wait_status(&mut stream, |itm| {
+        conn_state(itm) == Some(ConnState::Connected)
+    })
+    .await;
+    assert_eq!(ret.domains.len(), 1);
+
     daemon.stop().await;
 }
 

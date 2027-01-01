@@ -13,6 +13,20 @@ export type AppInfo = {
   daemonAddress?: string | null;
 };
 
+export type PolicyInfo = {
+  isManaged: boolean;
+  organizationName?: string | null;
+  clusterDomains?: string[] | null;
+  requireBrowserSignIn: boolean;
+  autoConnect?: boolean | null;
+  tunnelMode?: number | null;
+  l3Mode?: number | null;
+  dnsMode?: number | null;
+  launchAtLogin?: boolean | null;
+  checkForUpdates?: boolean | null;
+  errors: string[];
+};
+
 export type TrayDomain = {
   domain: string;
   connected: boolean;
@@ -32,6 +46,9 @@ export const isNative = (): boolean => isTauri();
 
 export const getAppInfo = async (): Promise<AppInfo> =>
   invoke<AppInfo>("get_app_info");
+
+export const getPolicy = async (): Promise<PolicyInfo> =>
+  invoke<PolicyInfo>("get_policy");
 
 export const openExternal = async (url: string): Promise<void> =>
   invoke("open_external", { url });
