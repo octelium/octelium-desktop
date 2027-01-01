@@ -17,6 +17,41 @@ trap {
 
 $ServiceName = "OcteliumDaemon"
 
+function Initialize-Directory {
+    param([string]$Path)
+
+    New-Item -ItemType Directory -Path $Path -Force | Out-Null
+    $directory = Get-Item -LiteralPath $Path -Force
+    if (($directory.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw "$Path is not a directory"
+    }
+
+    $administrators = New-Object System.Security.Principal.SecurityIdentifier("S-1-5-32-544")
+    $currentUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+    $acl = $directory.GetAccessControl([System.Security.AccessControl.AccessControlSections]::Owner)
+    $owner = $acl.GetOwner([System.Security.Principal.SecurityIdentifier])
+    if (@("S-1-5-18", $administrators.Value, $currentUser.Value) -notcontains $owner.Value) {
+        throw "$Path is owned by the untrusted user $($owner.Value). Delete it and install Octelium Desktop again"
+    }
+    if (@("S-1-5-18", $administrators.Value) -notcontains $owner.Value) {
+        $acl.SetOwner($administrators)
+        $directory.SetAccessControl($acl)
+    }
+
+    return $directory
+}
+
+function Protect-Directory {
+    param([System.IO.DirectoryInfo]$Directory)
+
+    $acl = New-Object System.Security.AccessControl.DirectorySecurity
+    $acl.SetSecurityDescriptorSddlForm(
+        "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)",
+        [System.Security.AccessControl.AccessControlSections]::Access
+    )
+    $Directory.SetAccessControl($acl)
+}
+
 function Wait-ServiceDeletion {
     for ($attempt = 0; $attempt -lt 60; $attempt++) {
         & sc.exe query $ServiceName 2>&1 | Out-Null
@@ -32,7 +67,7 @@ $Service = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
 
 if ($null -ne $Service -and $Service.Status -ne "Stopped") {
     Stop-Service -Name $ServiceName -Force
-    $Service.WaitForStatus("Stopped", [TimeSpan]::FromSeconds(30))
+    $Service.WaitForStatus("Stopped", [TimeSpan]::FromSeconds(60))
 }
 
 if ($Action -eq "Stop") {
@@ -59,8 +94,9 @@ if (-not (Test-Path -LiteralPath $ExecutablePath -PathType Leaf)) {
     throw "The Octelium Desktop daemon executable does not exist"
 }
 
-$StatePath = Join-Path ([Environment]::GetFolderPath("CommonApplicationData")) "Octelium Desktop\daemon-state"
-New-Item -ItemType Directory -Path $StatePath -Force | Out-Null
+$StatePath = Join-Path $InstallerLogDir "daemon-state"
+Initialize-Directory -Path $InstallerLogDir | Out-Null
+Protect-Directory -Directory (Initialize-Directory -Path $StatePath)
 $BinaryPath = '"' + $ExecutablePath + '" --homedir "' + $StatePath + '" daemon'
 if ($null -ne $Service) {
     $Service.Dispose()
@@ -81,7 +117,11 @@ if ($LASTEXITCODE -ne 0) {
 if ($LASTEXITCODE -ne 0) {
     throw "Could not configure the Octelium Desktop daemon service SID"
 }
-& sc.exe failure $ServiceName "reset=" "86400" "actions=" "restart/5000/restart/5000/restart/5000" | Out-Null
+& sc.exe failure $ServiceName "reset=" "86400" "actions=" "restart/5000/restart/15000/restart/60000" | Out-Null
+if ($LASTEXITCODE -ne 0) {
+    throw "Could not configure the Octelium Desktop daemon recovery policy"
+}
+& sc.exe failureflag $ServiceName 1 | Out-Null
 if ($LASTEXITCODE -ne 0) {
     throw "Could not configure the Octelium Desktop daemon recovery policy"
 }

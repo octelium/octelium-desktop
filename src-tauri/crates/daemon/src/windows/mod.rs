@@ -12,7 +12,7 @@ use octelium_client::windows::dpapi::DpapiSecretStore;
 use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_MORE_DATA};
 use windows_sys::Win32::Storage::FileSystem::{
     CreateDirectoryW, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ, WRITE_DAC,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ, READ_CONTROL, WRITE_DAC,
 };
 use windows_sys::Win32::System::SystemInformation::{
     ComputerNamePhysicalDnsHostname, GetComputerNameExW,
@@ -28,16 +28,22 @@ pub const DEFAULT_ADDRESS: &str = r"\\.\pipe\octelium-daemon";
 const PRIVATE_DIR_SDDL: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)";
 
 pub fn get_default_home_dir() -> PathBuf {
-    std::env::var_os("ProgramData")
-        .filter(|itm| !itm.is_empty())
-        .map_or_else(|| PathBuf::from(r"C:\ProgramData"), PathBuf::from)
+    get_program_data_dir()
         .join("Octelium Desktop")
         .join("daemon-state")
 }
 
+fn get_program_data_dir() -> PathBuf {
+    std::env::var_os("ProgramData")
+        .filter(|itm| !itm.is_empty())
+        .map_or_else(|| PathBuf::from(r"C:\ProgramData"), PathBuf::from)
+}
+
 pub fn create_private_dir(path: &Path) -> io::Result<()> {
     if let Some(dir) = path.parent() {
+        check_ancestors(path)?;
         std::fs::create_dir_all(dir)?;
+        check_ancestors(path)?;
     }
 
     let descriptor = SecurityDescriptor::new(PRIVATE_DIR_SDDL)?;
@@ -75,6 +81,46 @@ pub fn create_private_dir(path: &Path) -> io::Result<()> {
     }
 
     set_dacl(dir.as_raw_handle(), &descriptor)
+}
+
+fn check_ancestors(path: &Path) -> io::Result<()> {
+    let program_data = get_program_data_dir();
+    let user = User::current()?;
+
+    let dirs = path
+        .ancestors()
+        .skip(1)
+        .take_while(|itm| itm.parent().is_some() && *itm != program_data);
+
+    for dir in dirs {
+        for flags in [0, FILE_FLAG_OPEN_REPARSE_POINT] {
+            let ret = std::fs::OpenOptions::new()
+                .access_mode(READ_CONTROL)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | flags)
+                .open(dir);
+            let dir_file = match ret {
+                Ok(ret) => ret,
+                Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+                Err(err) => {
+                    return Err(io::Error::new(
+                        err.kind(),
+                        format!("Could not check {}: {err}", dir.display()),
+                    ));
+                }
+            };
+
+            let owner = get_owner(dir_file.as_raw_handle())?;
+            if !owner.is_trusted(&user) && !owner.is_trusted_installer() {
+                return Err(io::Error::other(format!(
+                    "{} is owned by the untrusted OS user {}",
+                    dir.display(),
+                    owner.id()
+                )));
+            }
+        }
+    }
+
+    Ok(())
 }
 
 pub fn new_secret_store(dir: &Path) -> impl SecretStore {
@@ -140,6 +186,17 @@ mod tests {
         assert!(get_dacl(&path).starts_with("D:P"));
 
         assert!(create_private_dir(&path.join("users").join("file")).is_err());
+    }
+
+    #[test]
+    fn test_check_ancestors() {
+        let dir = tempfile::tempdir().unwrap();
+        check_ancestors(&dir.path().join("dir-1").join("dir-2")).unwrap();
+        check_ancestors(&get_default_home_dir()).unwrap();
+
+        let file = dir.path().join("file");
+        std::fs::write(&file, b"data").unwrap();
+        assert!(create_private_dir(&file.join("dir-1").join("dir-2")).is_err());
     }
 
     #[test]

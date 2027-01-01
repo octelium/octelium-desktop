@@ -16,6 +16,7 @@ pub mod macos;
 pub mod network;
 mod operation;
 pub mod options;
+mod resolver;
 pub mod secret;
 pub mod service;
 pub mod session;

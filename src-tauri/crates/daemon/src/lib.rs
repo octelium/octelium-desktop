@@ -24,6 +24,7 @@ use owner::Owner;
 use platform::Listener;
 
 const GRACEFUL_STOP_TIMEOUT: Duration = Duration::from_secs(5);
+const OWNER_CLOSE_TIMEOUT: Duration = Duration::from_secs(25);
 
 pub struct Opts {
     pub listen_address: PathBuf,
@@ -33,6 +34,7 @@ pub struct Opts {
     pub version: String,
     pub channels: ChannelFactory,
     pub tunnels: Arc<dyn TunnelFactory>,
+    pub on_ready: Box<dyn FnOnce() + Send>,
 }
 
 pub fn get_default_address() -> PathBuf {
@@ -64,6 +66,7 @@ pub async fn run(opts: Opts, cancel: CancellationToken) -> Result<()> {
     }
 
     log::info!("Running the daemon at {}", opts.listen_address.display());
+    (opts.on_ready)();
 
     let (incoming, _guard) = listener.into_incoming();
     let server_cancel = CancellationToken::new();
@@ -87,7 +90,12 @@ pub async fn run(opts: Opts, cancel: CancellationToken) -> Result<()> {
 
     log::info!("Shutting down the daemon");
 
-    owner.close().await;
+    if tokio::time::timeout(OWNER_CLOSE_TIMEOUT, owner.close())
+        .await
+        .is_err()
+    {
+        log::warn!("Timed out closing the client of the daemon owner");
+    }
     server_cancel.cancel();
 
     let ret = match ret {

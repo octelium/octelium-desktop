@@ -31,7 +31,7 @@ use octelium_client::api::daemonv1::{
 use octelium_client::api::metav1::DualStackNetwork;
 use octelium_client::api::userv1::{gateway, Dns, Gateway};
 use octelium_client::liboctelium::{LibOctelium, Library, Platform};
-use octelium_daemon::{Opts, OwnerPolicy, User};
+use octelium_daemon::{Opts, OwnerPolicy};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use tonic::transport::Channel;
@@ -195,14 +195,15 @@ async fn test_liboctelium() {
         Opts {
             listen_address: address.clone(),
             state_dir: dir.path().join("state"),
-            owner: Some(User::current().unwrap()),
-            owner_policy: OwnerPolicy::LoginSession,
+            owner: None,
+            owner_policy: OwnerPolicy::FirstCaller,
             version: String::new(),
             channels: cluster.channels(),
             tunnels: Arc::new(LibOctelium {
                 lib: Library::open(&lib).unwrap(),
                 platform: Platform::Native,
             }),
+            on_ready: Box::new(|| {}),
         },
         cancel.clone(),
     ));

@@ -1,20 +1,26 @@
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 use std::time::Duration;
 
+use ipnet::Ipv6Net;
 use tokio::sync::Notify;
 use windows_sys::Win32::Foundation::{HANDLE, NO_ERROR};
 use windows_sys::Win32::NetworkManagement::IpHelper::{
     CancelMibChangeNotify2, ConvertInterfaceLuidToAlias, FreeMibTable, GetIpForwardTable2,
-    GetIpInterfaceEntry, InitializeIpInterfaceEntry, NotifyIpInterfaceChange, NotifyRouteChange2,
+    GetIpInterfaceEntry, GetUnicastIpAddressTable, InitializeIpInterfaceEntry,
+    NotifyIpInterfaceChange, NotifyRouteChange2, NotifyUnicastIpAddressChange,
     IF_TYPE_SOFTWARE_LOOPBACK, MIB_IPFORWARD_ROW2, MIB_IPINTERFACE_ROW, MIB_NOTIFICATION_TYPE,
+    MIB_UNICASTIPADDRESS_ROW,
 };
 use windows_sys::Win32::NetworkManagement::Ndis::{IF_MAX_STRING_SIZE, NET_LUID_LH};
-use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_INET6, AF_UNSPEC, SOCKADDR_INET};
+use windows_sys::Win32::Networking::WinSock::{
+    IpDadStatePreferred, AF_INET, AF_INET6, AF_UNSPEC, SOCKADDR_INET,
+};
 
-use crate::network::{get_path, is_tunnel, NetworkWatcher, Route};
+use crate::network::{get_path, is_tunnel, NetworkPath, NetworkWatcher, Route};
 
 const DEBOUNCE_INTERVAL: Duration = Duration::from_millis(250);
 const POLL_INTERVAL: Duration = Duration::from_secs(30);
@@ -54,6 +60,18 @@ impl ChangeMonitor {
         })?;
         ret.handles.push(handle);
 
+        let mut handle: HANDLE = std::ptr::null_mut();
+        check(unsafe {
+            NotifyUnicastIpAddressChange(
+                AF_UNSPEC,
+                Some(on_address_change),
+                ctx,
+                false,
+                &mut handle,
+            )
+        })?;
+        ret.handles.push(handle);
+
         Ok(ret)
     }
 }
@@ -61,7 +79,10 @@ impl ChangeMonitor {
 impl Drop for ChangeMonitor {
     fn drop(&mut self) {
         for itm in &self.handles {
-            unsafe { CancelMibChangeNotify2(*itm) };
+            if let Err(err) = check(unsafe { CancelMibChangeNotify2(*itm) }) {
+                log::warn!("Could not unsubscribe from the network changes: {err}");
+                std::mem::forget(self.changes.clone());
+            }
         }
     }
 }
@@ -77,6 +98,14 @@ unsafe extern "system" fn on_interface_change(
 unsafe extern "system" fn on_route_change(
     ctx: *const c_void,
     _row: *const MIB_IPFORWARD_ROW2,
+    _typ: MIB_NOTIFICATION_TYPE,
+) {
+    on_change(ctx);
+}
+
+unsafe extern "system" fn on_address_change(
+    ctx: *const c_void,
+    _row: *const MIB_UNICASTIPADDRESS_ROW,
     _typ: MIB_NOTIFICATION_TYPE,
 ) {
     on_change(ctx);
@@ -102,9 +131,10 @@ pub async fn run_network_monitor(watcher: &NetworkWatcher) {
     };
 
     loop {
-        match get_routes() {
-            Ok(ret) => watcher.set(get_path(&ret).into()),
-            Err(err) => log::warn!("Could not list the routes: {err}"),
+        match tokio::task::spawn_blocking(get_current_path).await {
+            Ok(Ok(ret)) => watcher.set(ret.into()),
+            Ok(Err(err)) => log::warn!("Could not list the routes: {err}"),
+            Err(err) => log::warn!("Could not check the network: {err}"),
         }
 
         tokio::select! {
@@ -114,7 +144,22 @@ pub async fn run_network_monitor(watcher: &NetworkWatcher) {
     }
 }
 
+struct Interface {
+    name: String,
+    metric: u32,
+    addresses: Vec<String>,
+}
+
+type InterfaceKey = (u64, u16);
+
+fn get_current_path() -> io::Result<NetworkPath> {
+    Ok(get_path(&get_routes()?))
+}
+
 fn get_routes() -> io::Result<Vec<Route>> {
+    let mut addresses = get_addresses()?;
+    let mut interfaces: HashMap<InterfaceKey, Option<Interface>> = HashMap::new();
+
     let mut table = std::ptr::null_mut();
     check(unsafe { GetIpForwardTable2(AF_UNSPEC, &mut table) })?;
 
@@ -123,48 +168,113 @@ fn get_routes() -> io::Result<Vec<Route>> {
             (&raw const (*table).Table).cast::<MIB_IPFORWARD_ROW2>(),
             (*table).NumEntries as usize,
         );
-        let ret = rows.iter().filter_map(get_route).collect();
+        let ret = rows
+            .iter()
+            .filter_map(|row| {
+                let key = (
+                    row.InterfaceLuid.Value,
+                    row.DestinationPrefix.Prefix.si_family,
+                );
+                let itf = interfaces.entry(key).or_insert_with(|| {
+                    get_interface(key, addresses.remove(&key).unwrap_or_default())
+                });
+                get_route(row, itf.as_ref()?)
+            })
+            .collect();
         FreeMibTable(table.cast());
 
         Ok(ret)
     }
 }
 
-fn get_route(row: &MIB_IPFORWARD_ROW2) -> Option<Route> {
+fn get_addresses() -> io::Result<HashMap<InterfaceKey, Vec<String>>> {
+    let mut table = std::ptr::null_mut();
+    check(unsafe { GetUnicastIpAddressTable(AF_UNSPEC, &mut table) })?;
+
+    let mut ret: HashMap<InterfaceKey, Vec<String>> = HashMap::new();
+    unsafe {
+        let rows = std::slice::from_raw_parts(
+            (&raw const (*table).Table).cast::<MIB_UNICASTIPADDRESS_ROW>(),
+            (*table).NumEntries as usize,
+        );
+        for row in rows {
+            let address = get_address(&row.Address)
+                .filter(|itm| row.DadState == IpDadStatePreferred && is_routable(itm));
+            if let Some(address) = address {
+                ret.entry((row.InterfaceLuid.Value, row.Address.si_family))
+                    .or_default()
+                    .push(get_address_id(&address));
+            }
+        }
+        FreeMibTable(table.cast());
+    }
+
+    for itm in ret.values_mut() {
+        itm.sort();
+        itm.dedup();
+    }
+
+    Ok(ret)
+}
+
+fn get_address_id(arg: &IpAddr) -> String {
+    match arg {
+        IpAddr::V4(arg) => arg.to_string(),
+        IpAddr::V6(arg) => Ipv6Net::new_assert(*arg, 64).trunc().to_string(),
+    }
+}
+
+fn get_interface((luid, family): InterfaceKey, addresses: Vec<String>) -> Option<Interface> {
+    if luid >> 48 == u64::from(IF_TYPE_SOFTWARE_LOOPBACK) {
+        return None;
+    }
+
+    let luid = NET_LUID_LH { Value: luid };
+    let name = get_interface_name(&luid)?;
+    if is_tunnel(&name) {
+        return None;
+    }
+
+    let mut row = MIB_IPINTERFACE_ROW::default();
+    unsafe { InitializeIpInterfaceEntry(&mut row) };
+    row.Family = family;
+    row.InterfaceLuid = luid;
+    check(unsafe { GetIpInterfaceEntry(&mut row) }).ok()?;
+    if !row.Connected {
+        return None;
+    }
+
+    Some(Interface {
+        name,
+        metric: row.Metric,
+        addresses,
+    })
+}
+
+fn get_route(row: &MIB_IPFORWARD_ROW2, itf: &Interface) -> Option<Route> {
     let destination = get_address(&row.DestinationPrefix.Prefix)?;
     let is_default = row.DestinationPrefix.PrefixLength == 0;
     if !is_default && !is_routable(&destination) {
         return None;
     }
 
-    let interface_type = unsafe { row.InterfaceLuid.Value } >> 48;
-    if interface_type == u64::from(IF_TYPE_SOFTWARE_LOOPBACK) {
-        return None;
-    }
-
-    let interface_name = get_interface_name(&row.InterfaceLuid)?;
-    if is_tunnel(&interface_name) {
-        return None;
-    }
-
-    let mut itf = MIB_IPINTERFACE_ROW::default();
-    unsafe { InitializeIpInterfaceEntry(&mut itf) };
-    itf.Family = unsafe { row.DestinationPrefix.Prefix.si_family };
-    itf.InterfaceLuid = row.InterfaceLuid;
-    check(unsafe { GetIpInterfaceEntry(&mut itf) }).ok()?;
-    if !itf.Connected {
-        return None;
-    }
-
     Some(Route {
         is_v6: destination.is_ipv6(),
         is_default,
-        metric: row.Metric.saturating_add(itf.Metric),
-        interface_name,
+        metric: row.Metric.saturating_add(itf.metric),
+        interface_name: itf.name.clone(),
         gateway: get_address(&row.NextHop)
-            .map(|itm| itm.to_string())
+            .map(|itm| get_gateway_id(&itm, row.InterfaceIndex))
             .unwrap_or_default(),
+        addresses: itf.addresses.clone(),
     })
+}
+
+fn get_gateway_id(arg: &IpAddr, interface_index: u32) -> String {
+    match arg {
+        IpAddr::V6(arg) if arg.is_unicast_link_local() => format!("{arg}%{interface_index}"),
+        arg => arg.to_string(),
+    }
 }
 
 fn is_routable(arg: &IpAddr) -> bool {
@@ -218,10 +328,11 @@ mod tests {
 
     #[tokio::test]
     async fn test_run_network_monitor() {
-        let path = get_path(&get_routes().unwrap());
+        let path = get_current_path().unwrap();
         assert!(!is_tunnel(&path.interface_name));
         if path.is_satisfied {
             assert!(!path.interface_name.is_empty());
+            assert!(!path.addresses.is_empty());
         }
 
         let watcher = NetworkWatcher::new();
@@ -245,7 +356,7 @@ mod tests {
     async fn test_change_monitor() {
         let changes = Arc::new(Notify::new());
         let monitor = ChangeMonitor::new(changes.clone()).unwrap();
-        assert_eq!(monitor.handles.len(), 2);
+        assert_eq!(monitor.handles.len(), 3);
 
         unsafe {
             on_route_change(Arc::as_ptr(&changes).cast(), std::ptr::null(), 0);
@@ -256,6 +367,24 @@ mod tests {
 
         drop(monitor);
         assert_eq!(Arc::strong_count(&changes), 1);
+    }
+
+    #[test]
+    fn test_get_address_id() {
+        for (arg, expected) in [
+            ("192.168.1.2", "192.168.1.2"),
+            ("2001:db8:1:2:3:4:5:6", "2001:db8:1:2::/64"),
+        ] {
+            assert_eq!(get_address_id(&arg.parse().unwrap()), expected);
+        }
+
+        for (arg, expected) in [
+            ("192.168.1.1", "192.168.1.1"),
+            ("2001:db8::1", "2001:db8::1"),
+            ("fe80::1", "fe80::1%7"),
+        ] {
+            assert_eq!(get_gateway_id(&arg.parse().unwrap(), 7), expected);
+        }
     }
 
     #[test]

@@ -5,6 +5,7 @@ mod common;
 mod ipc;
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -49,6 +50,7 @@ struct Env {
     cluster: Cluster,
     tunnels: Arc<FakeTunnels>,
     dir: TempDir,
+    starts: Arc<AtomicUsize>,
 }
 
 impl Env {
@@ -57,10 +59,13 @@ impl Env {
             cluster: Cluster::new().await,
             tunnels: FakeTunnels::new(true),
             dir: tempfile::tempdir().unwrap(),
+            starts: Arc::default(),
         }
     }
 
     fn get_opts(&self) -> Opts {
+        let starts = self.starts.clone();
+
         Opts {
             listen_address: self.get_address(),
             state_dir: self.dir.path().join("state"),
@@ -69,6 +74,9 @@ impl Env {
             version: "1.2.3".to_string(),
             channels: self.cluster.channels(),
             tunnels: self.tunnels.clone(),
+            on_ready: Box::new(move || {
+                starts.fetch_add(1, Ordering::SeqCst);
+            }),
         }
     }
 
@@ -309,6 +317,7 @@ async fn test_daemon_owner() {
             .await
             .is_err()
     );
+    assert_eq!(env.starts.load(Ordering::SeqCst), 1);
 
     daemon.stop().await;
 }

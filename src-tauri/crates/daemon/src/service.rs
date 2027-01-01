@@ -1,22 +1,27 @@
 use std::ffi::OsString;
-use std::fs::{File, OpenOptions};
 use std::path::Path;
-use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use tokio_util::sync::CancellationToken;
 use windows_service::service::{
     ServiceControl, ServiceControlAccept, ServiceExitCode, ServiceState, ServiceStatus, ServiceType,
 };
-use windows_service::service_control_handler::{self, ServiceControlHandlerResult};
+use windows_service::service_control_handler::{
+    self, ServiceControlHandlerResult, ServiceStatusHandle,
+};
 use windows_service::{define_windows_service, service_dispatcher};
 use windows_sys::Win32::Foundation::ERROR_FAILED_SERVICE_CONTROLLER_CONNECT;
 
 use crate::args::Args;
+use crate::log_file::LogFile;
 use crate::run::{init_logger, run as run_daemon};
 
 const SERVICE_NAME: &str = "OcteliumDaemon";
-const STOP_TIMEOUT: Duration = Duration::from_secs(20);
+const START_TIMEOUT: Duration = Duration::from_secs(60);
+const STOP_TIMEOUT: Duration = Duration::from_secs(60);
+const STOP_WAIT_HINT: Duration = Duration::from_secs(15);
+const STOP_CHECK_INTERVAL: Duration = Duration::from_secs(5);
 
 const LOG_FILE_NAME: &str = "daemon.log";
 const MAX_LOG_FILE_LEN: u64 = 4 * 1024 * 1024;
@@ -44,44 +49,29 @@ fn service_main(_: Vec<OsString>) {
         return;
     };
 
+    let cancel = CancellationToken::new();
+    let status = Status::register(cancel.clone());
+
     let log_file = open_log_file(&args.get_state_dir());
     let log_err = log_file.as_ref().err().map(|err| err.to_string());
-    init_logger(args.is_debug, log_file.ok());
+    init_logger(args.is_debug, log_file.ok().map(|itm| Box::new(itm) as _));
     if let Some(err) = log_err {
         log::warn!("Could not open the log file: {err}");
     }
 
-    if let Err(err) = run_service(args) {
-        log::error!("Could not run the daemon service: {err}");
+    match status {
+        Ok(status) => run_service(args, cancel, status),
+        Err(err) => log::error!("Could not run the daemon service: {err}"),
     }
 }
 
-fn run_service(args: Args) -> windows_service::Result<()> {
-    let cancel = CancellationToken::new();
-    let status = Arc::new(OnceLock::new());
-
-    let handler = {
-        let cancel = cancel.clone();
+fn run_service(args: Args, cancel: CancellationToken, status: Arc<Status>) {
+    let ready = {
         let status = status.clone();
-
-        move |control| match control {
-            ServiceControl::Stop | ServiceControl::Shutdown => {
-                if let Some(status) = status.get() {
-                    set_status(status, ServiceState::StopPending, ServiceExitCode::NO_ERROR);
-                }
-                cancel.cancel();
-                ServiceControlHandlerResult::NoError
-            }
-            ServiceControl::Interrogate => ServiceControlHandlerResult::NoError,
-            _ => ServiceControlHandlerResult::NotImplemented,
-        }
+        move || status.set(ServiceState::Running, ServiceExitCode::NO_ERROR)
     };
 
-    let handle = service_control_handler::register(SERVICE_NAME, handler)?;
-    handle.set_service_status(get_status(ServiceState::Running, ServiceExitCode::NO_ERROR))?;
-    let _ = status.set(handle);
-
-    let exit_code = match run_daemon(args, cancel) {
+    let exit_code = match run_daemon(args, cancel, ready) {
         Ok(()) => ServiceExitCode::NO_ERROR,
         Err(err) => {
             log::error!("Could not run the daemon: {err}");
@@ -89,20 +79,92 @@ fn run_service(args: Args) -> windows_service::Result<()> {
         }
     };
 
-    handle.set_service_status(get_status(ServiceState::Stopped, exit_code))
+    status.set(ServiceState::Stopped, exit_code);
 }
 
-fn set_status(
-    handle: &service_control_handler::ServiceStatusHandle,
-    state: ServiceState,
-    exit_code: ServiceExitCode,
-) {
-    if let Err(err) = handle.set_service_status(get_status(state, exit_code)) {
-        log::warn!("Could not set the status of the service: {err}");
+struct Status {
+    handle: Mutex<Option<ServiceStatusHandle>>,
+    current: Mutex<(ServiceState, u32)>,
+}
+
+impl Status {
+    fn register(cancel: CancellationToken) -> windows_service::Result<Arc<Self>> {
+        let ret = Arc::new(Self {
+            handle: Mutex::new(None),
+            current: Mutex::new((ServiceState::StartPending, 1)),
+        });
+
+        let handler = {
+            let status = ret.clone();
+
+            move |control| match control {
+                ServiceControl::Stop | ServiceControl::Shutdown => {
+                    status.set(ServiceState::StopPending, ServiceExitCode::NO_ERROR);
+                    status.clone().watch_stop();
+                    cancel.cancel();
+                    ServiceControlHandlerResult::NoError
+                }
+                ServiceControl::Interrogate => ServiceControlHandlerResult::NoError,
+                _ => ServiceControlHandlerResult::NotImplemented,
+            }
+        };
+
+        let handle = service_control_handler::register(SERVICE_NAME, handler)?;
+        handle.set_service_status(get_status(
+            ServiceState::StartPending,
+            ServiceExitCode::NO_ERROR,
+            1,
+        ))?;
+        *ret.handle.lock().unwrap() = Some(handle);
+
+        Ok(ret)
+    }
+
+    fn set(&self, state: ServiceState, exit_code: ServiceExitCode) {
+        let mut current = self.current.lock().unwrap();
+        let Some(next) = get_next(*current, state) else {
+            return;
+        };
+        *current = next;
+
+        let Some(handle) = *self.handle.lock().unwrap() else {
+            return;
+        };
+        if let Err(err) = handle.set_service_status(get_status(next.0, exit_code, next.1)) {
+            log::warn!("Could not set the status of the service: {err}");
+        }
+    }
+
+    fn watch_stop(self: Arc<Self>) {
+        let deadline = Instant::now() + STOP_TIMEOUT;
+
+        let ret = std::thread::Builder::new()
+            .name("service-stop".to_string())
+            .spawn(move || {
+                while Instant::now() < deadline {
+                    std::thread::sleep(STOP_CHECK_INTERVAL);
+                    self.set(ServiceState::StopPending, ServiceExitCode::NO_ERROR);
+                }
+            });
+        if let Err(err) = ret {
+            log::warn!("Could not watch the service while it stops: {err}");
+        }
     }
 }
 
-fn get_status(state: ServiceState, exit_code: ServiceExitCode) -> ServiceStatus {
+fn get_next(
+    (state, checkpoint): (ServiceState, u32),
+    next: ServiceState,
+) -> Option<(ServiceState, u32)> {
+    match (state, next) {
+        (ServiceState::Stopped, _) | (ServiceState::StopPending, ServiceState::Running) => None,
+        (_, ServiceState::StopPending) if state == next => Some((next, checkpoint + 1)),
+        (_, ServiceState::StartPending | ServiceState::StopPending) => Some((next, 1)),
+        _ => Some((next, 0)),
+    }
+}
+
+fn get_status(state: ServiceState, exit_code: ServiceExitCode, checkpoint: u32) -> ServiceStatus {
     ServiceStatus {
         service_type: ServiceType::OWN_PROCESS,
         current_state: state,
@@ -112,25 +174,20 @@ fn get_status(state: ServiceState, exit_code: ServiceExitCode) -> ServiceStatus 
             ServiceControlAccept::empty()
         },
         exit_code,
-        checkpoint: 0,
-        wait_hint: if state == ServiceState::StopPending {
-            STOP_TIMEOUT
-        } else {
-            Duration::ZERO
+        checkpoint,
+        wait_hint: match state {
+            ServiceState::StartPending => START_TIMEOUT,
+            ServiceState::StopPending => STOP_WAIT_HINT,
+            _ => Duration::ZERO,
         },
         process_id: None,
     }
 }
 
-fn open_log_file(state_dir: &Path) -> std::io::Result<File> {
+fn open_log_file(state_dir: &Path) -> std::io::Result<LogFile> {
     octelium_daemon::create_private_dir(state_dir)?;
 
-    let path = state_dir.join(LOG_FILE_NAME);
-    if std::fs::metadata(&path).is_ok_and(|itm| itm.len() > MAX_LOG_FILE_LEN) {
-        std::fs::rename(&path, path.with_extension("log.old"))?;
-    }
-
-    OpenOptions::new().create(true).append(true).open(path)
+    LogFile::open(state_dir.join(LOG_FILE_NAME), MAX_LOG_FILE_LEN)
 }
 
 #[cfg(test)]
@@ -149,24 +206,47 @@ mod tests {
         open_log_file(&state_dir).unwrap().write_all(b"2").unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"12");
 
-        File::options()
+        std::fs::File::options()
             .write(true)
             .open(&path)
             .unwrap()
-            .set_len(MAX_LOG_FILE_LEN + 1)
+            .set_len(MAX_LOG_FILE_LEN)
             .unwrap();
-        open_log_file(&state_dir).unwrap();
-        assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
+        open_log_file(&state_dir).unwrap().write_all(b"3").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"3");
         assert!(state_dir.join("daemon.log.old").exists());
     }
 
     #[test]
     fn test_get_status() {
-        let ret = get_status(ServiceState::Running, ServiceExitCode::NO_ERROR);
-        assert!(ret.controls_accepted.contains(ServiceControlAccept::STOP));
-
-        let ret = get_status(ServiceState::StopPending, ServiceExitCode::NO_ERROR);
+        let ret = get_status(ServiceState::StartPending, ServiceExitCode::NO_ERROR, 1);
         assert!(ret.controls_accepted.is_empty());
-        assert_eq!(ret.wait_hint, STOP_TIMEOUT);
+        assert_eq!((ret.checkpoint, ret.wait_hint), (1, START_TIMEOUT));
+
+        let ret = get_status(ServiceState::Running, ServiceExitCode::NO_ERROR, 0);
+        assert!(ret.controls_accepted.contains(ServiceControlAccept::STOP));
+        assert_eq!(ret.wait_hint, Duration::ZERO);
+
+        let ret = get_status(ServiceState::StopPending, ServiceExitCode::NO_ERROR, 2);
+        assert!(ret.controls_accepted.is_empty());
+        assert_eq!((ret.checkpoint, ret.wait_hint), (2, STOP_WAIT_HINT));
+    }
+
+    #[test]
+    fn test_get_next() {
+        use ServiceState::{Running, StartPending, StopPending, Stopped};
+
+        for (current, next, expected) in [
+            ((StartPending, 1), Running, Some((Running, 0))),
+            ((StartPending, 1), Stopped, Some((Stopped, 0))),
+            ((Running, 0), StopPending, Some((StopPending, 1))),
+            ((StopPending, 1), StopPending, Some((StopPending, 2))),
+            ((StopPending, 2), Running, None),
+            ((StopPending, 2), Stopped, Some((Stopped, 0))),
+            ((Stopped, 0), StopPending, None),
+            ((Stopped, 0), Running, None),
+        ] {
+            assert_eq!(get_next(current, next), expected, "{current:?} {next:?}");
+        }
     }
 }

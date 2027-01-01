@@ -1,5 +1,7 @@
 #[cfg(any(unix, windows))]
 mod args;
+#[cfg(any(windows, test))]
+mod log_file;
 #[cfg(any(unix, windows))]
 mod run;
 #[cfg(windows)]
@@ -45,7 +47,7 @@ fn main() -> std::process::ExitCode {
 
     run::init_logger(args.is_debug, None);
 
-    if let Err(err) = run::run(args, Default::default()) {
+    if let Err(err) = run::run(args, Default::default(), || {}) {
         log::error!("Could not run the daemon: {err}");
         return ExitCode::FAILURE;
     }

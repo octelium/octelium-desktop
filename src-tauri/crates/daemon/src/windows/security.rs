@@ -18,6 +18,9 @@ use windows_sys::Win32::Security::{
 
 use super::User;
 
+const TRUSTED_INSTALLER_SID: &str =
+    "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464";
+
 pub struct SecurityDescriptor {
     ptr: PSECURITY_DESCRIPTOR,
 }
@@ -60,7 +63,6 @@ pub struct Sid {
     id: String,
     is_system: bool,
     is_administrators: bool,
-    is_interactive: bool,
 }
 
 impl Sid {
@@ -74,7 +76,6 @@ impl Sid {
             id: take_wide(id),
             is_system: is_well_known(WinLocalSystemSid),
             is_administrators: is_well_known(WinBuiltinAdministratorsSid),
-            is_interactive: is_well_known(WinInteractiveSid),
         })
     }
 
@@ -90,12 +91,12 @@ impl Sid {
         self.is_system
     }
 
-    pub fn is_interactive(&self) -> bool {
-        self.is_interactive
-    }
-
     pub fn is_trusted(&self, user: &User) -> bool {
         self.is_system || self.is_administrators || self.id == user.id()
+    }
+
+    pub fn is_trusted_installer(&self) -> bool {
+        self.id == TRUSTED_INSTALLER_SID
     }
 
     pub fn get_name(&self) -> io::Result<String> {
@@ -137,6 +138,10 @@ impl Sid {
 
         ret
     }
+}
+
+pub unsafe fn is_interactive_sid(arg: PSID) -> bool {
+    IsWellKnownSid(arg, WinInteractiveSid) != 0
 }
 
 pub fn get_owner(handle: RawHandle) -> io::Result<Sid> {
@@ -270,14 +275,20 @@ mod tests {
     fn test_sid() {
         let sid = Sid::parse("S-1-5-18").unwrap();
         assert_eq!(sid.id(), "S-1-5-18");
-        assert!(sid.is_system() && !sid.is_interactive());
+        assert!(sid.is_system() && !sid.is_trusted_installer());
         assert!(!sid.get_name().unwrap().is_empty());
         assert!(sid.is_trusted(&User::current().unwrap()));
 
-        assert!(Sid::parse("S-1-5-4").unwrap().is_interactive());
+        for (id, expected) in [("S-1-5-4", true), ("S-1-5-18", false)] {
+            let ret = Sid::with_ptr(id, |itm| Ok(unsafe { is_interactive_sid(itm) })).unwrap();
+            assert_eq!(ret, expected, "{id}");
+        }
+
+        let sid = Sid::parse(TRUSTED_INSTALLER_SID).unwrap();
+        assert!(sid.is_trusted_installer() && !sid.is_trusted(&User::current().unwrap()));
 
         let sid = Sid::parse("S-1-5-21-1-2-3-1001").unwrap();
-        assert!(!sid.is_system() && !sid.is_interactive());
+        assert!(!sid.is_system() && !sid.is_trusted_installer());
         assert!(!sid.is_trusted(&User::current().unwrap()));
         assert!(sid.get_name().is_err());
 

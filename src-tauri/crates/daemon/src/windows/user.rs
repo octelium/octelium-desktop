@@ -5,17 +5,17 @@ use std::str::FromStr;
 use tonic::Extensions;
 use windows_sys::Win32::Foundation::HANDLE;
 use windows_sys::Win32::Security::{
-    GetTokenInformation, TokenGroups, TokenUser, SID_AND_ATTRIBUTES, TOKEN_GROUPS,
+    GetTokenInformation, RevertToSelf, TokenGroups, TokenUser, SID_AND_ATTRIBUTES, TOKEN_GROUPS,
     TOKEN_INFORMATION_CLASS, TOKEN_QUERY, TOKEN_USER,
 };
-use windows_sys::Win32::System::Pipes::GetNamedPipeClientProcessId;
+use windows_sys::Win32::System::Pipes::ImpersonateNamedPipeClient;
 use windows_sys::Win32::System::SystemServices::SE_GROUP_ENABLED;
 use windows_sys::Win32::System::Threading::{
-    GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION,
+    GetCurrentProcess, GetCurrentThread, OpenProcessToken, OpenThreadToken,
 };
 
 use super::listener::PipeConnectInfo;
-use super::security::{check, Sid};
+use super::security::{check, is_interactive_sid, Sid};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct User {
@@ -25,24 +25,18 @@ pub struct User {
 
 impl User {
     pub fn current() -> io::Result<Self> {
-        Self::from_process(unsafe { GetCurrentProcess() })
+        let mut token: HANDLE = std::ptr::null_mut();
+        check(unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) })?;
+
+        Self::from_token(&unsafe { OwnedHandle::from_raw_handle(token) })
     }
 
     pub fn from_pipe(pipe: &impl AsRawHandle) -> io::Result<Self> {
-        let mut pid = 0;
-        check(unsafe { GetNamedPipeClientProcessId(pipe.as_raw_handle(), &mut pid) })?;
-
-        let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-        if process.is_null() {
-            return Err(io::Error::last_os_error());
-        }
-        let process = unsafe { OwnedHandle::from_raw_handle(process) };
-
-        Self::from_process(process.as_raw_handle())
+        Self::from_token(&get_client_token(pipe.as_raw_handle())?)
     }
 
     pub fn from_extensions(arg: &Extensions) -> Option<Self> {
-        arg.get::<PipeConnectInfo>()?.user.clone()
+        Some(arg.get::<PipeConnectInfo>()?.user.clone())
     }
 
     pub fn id(&self) -> String {
@@ -61,17 +55,13 @@ impl User {
         Ok(self.is_interactive)
     }
 
-    fn from_process(process: HANDLE) -> io::Result<Self> {
-        let mut token: HANDLE = std::ptr::null_mut();
-        check(unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) })?;
-        let token = unsafe { OwnedHandle::from_raw_handle(token) };
-
-        let user = get_token_info(&token, TokenUser)?;
+    fn from_token(token: &OwnedHandle) -> io::Result<Self> {
+        let user = get_token_info(token, TokenUser)?;
         let sid = unsafe { Sid::from_ptr((*user.as_ptr().cast::<TOKEN_USER>()).User.Sid) }?;
 
         Ok(Self {
             sid,
-            is_interactive: is_interactive(&token)?,
+            is_interactive: is_interactive(token)?,
         })
     }
 }
@@ -89,6 +79,20 @@ impl FromStr for User {
     }
 }
 
+fn get_client_token(pipe: HANDLE) -> io::Result<OwnedHandle> {
+    check(unsafe { ImpersonateNamedPipeClient(pipe) })?;
+
+    let mut token: HANDLE = std::ptr::null_mut();
+    let ret = check(unsafe { OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, 1, &mut token) });
+
+    if let Err(err) = check(unsafe { RevertToSelf() }) {
+        log::error!("Could not stop impersonating a client: {err}");
+        std::process::abort();
+    }
+
+    ret.map(|()| unsafe { OwnedHandle::from_raw_handle(token) })
+}
+
 fn is_interactive(token: &OwnedHandle) -> io::Result<bool> {
     let info = get_token_info(token, TokenGroups)?;
     let groups = unsafe {
@@ -99,15 +103,9 @@ fn is_interactive(token: &OwnedHandle) -> io::Result<bool> {
         )
     };
 
-    for itm in groups {
-        if itm.Attributes & SE_GROUP_ENABLED as u32 != 0
-            && unsafe { Sid::from_ptr(itm.Sid) }?.is_interactive()
-        {
-            return Ok(true);
-        }
-    }
-
-    Ok(false)
+    Ok(groups.iter().any(|itm| {
+        itm.Attributes & SE_GROUP_ENABLED as u32 != 0 && unsafe { is_interactive_sid(itm.Sid) }
+    }))
 }
 
 fn get_token_info(token: &OwnedHandle, typ: TOKEN_INFORMATION_CLASS) -> io::Result<Vec<u64>> {

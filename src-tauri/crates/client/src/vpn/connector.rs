@@ -75,7 +75,7 @@ impl VpnConnector {
                 }
             }
 
-            let interval = if matches!(last, Some(ConnectEvent::Connected(_))) {
+            let interval = if matches!(last, Some(ConnectEvent::Connected(..))) {
                 CONNECTED_POLL_INTERVAL
             } else {
                 CONNECTING_POLL_INTERVAL
@@ -112,7 +112,7 @@ impl VpnConnector {
             let connection = state.connection.unwrap_or_default();
 
             match connection.state() {
-                ConnState::Connected => return Some(ConnectEvent::Connected(connection)),
+                ConnState::Connected => return Some(ConnectEvent::Connected(connection, err)),
                 ConnState::Connecting => return Some(ConnectEvent::Connecting(err)),
                 ConnState::Reconnecting => {
                     return Some(ConnectEvent::Reconnecting(err, Some(connection)))
@@ -123,8 +123,10 @@ impl VpnConnector {
 
         match (st.state, last) {
             (VpnState::Connected, _) if has_state => None,
-            (VpnState::Connected, Some(ConnectEvent::Connected(_))) => None,
-            (VpnState::Connected, _) => Some(ConnectEvent::Connected(ConnectionStatus::default())),
+            (VpnState::Connected, Some(ConnectEvent::Connected(..))) => None,
+            (VpnState::Connected, _) => {
+                Some(ConnectEvent::Connected(ConnectionStatus::default(), None))
+            }
             (VpnState::Reasserting, Some(ConnectEvent::Reconnecting(..))) => None,
             (VpnState::Reasserting, _) => Some(ConnectEvent::Reconnecting(None, None)),
             _ => Some(ConnectEvent::Connecting(None)),

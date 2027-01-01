@@ -73,7 +73,7 @@ $target = (rustc --print host-tuple)
 & "src-tauri\binaries\octelium-desktop-daemon-$target.exe" daemon --homedir "$env:LOCALAPPDATA\octelium-daemon" --debug
 ```
 
-The daemon listens at `\\.\pipe\octelium-daemon`. The state of the service is in `%ProgramData%\Octelium Desktop\daemon-state\liboctelium`, which is only accessible to administrators, along with its log `daemon.log`. The credentials are encrypted with a key that is protected by the Data Protection API (DPAPI) of the Windows account of the daemon, hence the state of the service cannot be used by a daemon that runs from a terminal and vice versa.
+The daemon listens at `\\.\pipe\octelium-daemon`. The state of the service is in `%ProgramData%\Octelium Desktop\daemon-state\liboctelium`, which is only accessible to administrators, along with its log `daemon.log`. The daemon and the installers refuse a state directory that is owned by an untrusted user. The application only uses a pipe that is owned by the system, the administrators or its own user. The credentials are encrypted with a key that is protected by the Data Protection API (DPAPI) of the Windows account of the daemon, hence the state of the service cannot be used by a daemon that runs from a terminal and vice versa.
 
 ### Update liboctelium
 

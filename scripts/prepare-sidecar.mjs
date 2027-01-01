@@ -100,12 +100,14 @@ if (engine === "liboctelium" && platform.os === "windows" && process.platform !=
 const outputDir = resolve("src-tauri/binaries");
 const sidecarPath = join(outputDir, `octelium-desktop-daemon-${target}${platform.extension}`);
 const versionPath = join(outputDir, `octelium-desktop-daemon-${target}.version`);
+const librariesPath = join(outputDir, "windows-libraries.version");
 
 if (engine === "liboctelium") {
   const { version } = JSON.parse(await readFile(new URL("../package.json", import.meta.url), "utf8"));
 
   await mkdir(outputDir, { recursive: true });
   if (platform.os === "windows") {
+    await rm(librariesPath, { force: true });
     await prepareWintun(platform.arch, outputDir);
   }
   run(getBash(), ["scripts/build-liboctelium.sh", target]);
@@ -125,6 +127,9 @@ if (engine === "liboctelium") {
   );
   await chmod(sidecarPath, 0o755);
   await writeFile(versionPath, `liboctelium-${version}\n`);
+  if (platform.os === "windows") {
+    await writeFile(librariesPath, `${target} liboctelium-${version}\n`);
+  }
   process.stdout.write(`Prepared the liboctelium daemon ${version} for ${target}\n`);
   process.exit(0);
 }
@@ -160,10 +165,12 @@ await mkdir(outputDir, { recursive: true });
 try {
   const currentVersion = (await readFile(versionPath, "utf8")).trim();
   await access(sidecarPath);
+  let hasLibraries = true;
   if (platform.os === "windows") {
     await Promise.all(["wireguard.dll", "wintun.dll"].map((name) => access(join(outputDir, name))));
+    hasLibraries = (await readFile(librariesPath, "utf8")).trim() === `${target} ${tag}`;
   }
-  if (currentVersion === tag) {
+  if (currentVersion === tag && hasLibraries) {
     process.stdout.write(`Octelium ${tag} is already prepared for ${target}\n`);
     process.exit(0);
   }
@@ -216,8 +223,10 @@ try {
     await chmod(sidecarPath, 0o755);
   }
   if (platform.os === "windows") {
+    await rm(librariesPath, { force: true });
     await copyFile(join(extractedDir, "wireguard.dll"), join(outputDir, "wireguard.dll"));
     await copyFile(join(extractedDir, "wintun.dll"), join(outputDir, "wintun.dll"));
+    await writeFile(librariesPath, `${target} ${tag}\n`);
   }
   await writeFile(versionPath, `${tag}\n`);
   process.stdout.write(`Prepared Octelium ${tag} for ${target}\n`);

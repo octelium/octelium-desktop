@@ -11,6 +11,10 @@ $installer = Join-Path $root "src-tauri\installer\windows\install-daemon.ps1"
 $programData = Join-Path ([Environment]::GetFolderPath("CommonApplicationData")) "Octelium Desktop"
 $logPath = Join-Path $programData "daemon-state\liboctelium\daemon.log"
 $pipe = "\\.\pipe\octelium-daemon"
+$logLineCount = 0
+if (Test-Path -LiteralPath $logPath) {
+    $logLineCount = @(Get-Content -LiteralPath $logPath).Count
+}
 
 if ($null -ne (Get-Service OcteliumDaemon -ErrorAction SilentlyContinue)) {
     throw "The Octelium Desktop daemon service is already installed"
@@ -41,26 +45,54 @@ function Test-Pipe {
     return [System.IO.Directory]::GetFiles("\\.\pipe\") -contains $pipe
 }
 
+function Get-DaemonLog {
+    return @(Get-Content -LiteralPath $logPath | Select-Object -Skip $logLineCount)
+}
+
 function Assert-Log {
     param([string]$Message)
 
-    if (-not (Select-String -LiteralPath $logPath -Pattern $Message -SimpleMatch -Quiet)) {
+    if (-not (Get-DaemonLog | Select-String -Pattern $Message -SimpleMatch -Quiet)) {
         throw "The log of the daemon does not contain: $Message"
     }
 }
 
-try {
-    Invoke-Installer -ArgumentList @("-Action", "Install", "-ExecutablePath", $executable)
-    for ($attempt = 0; $attempt -lt 30 -and -not (Test-Pipe); $attempt++) {
+function Get-DaemonProcessId {
+    return (Get-CimInstance Win32_Service -Filter "Name='OcteliumDaemon'").ProcessId
+}
+
+function Wait-Daemon {
+    param([int]$PreviousProcessId = 0)
+
+    for ($attempt = 0; $attempt -lt 60; $attempt++) {
+        $processId = Get-DaemonProcessId
+        if ($processId -ne 0 -and $processId -ne $PreviousProcessId -and
+            (Get-Service OcteliumDaemon).Status -eq "Running") {
+            if (-not (Test-Pipe)) {
+                throw "The daemon service is running before it listens at $pipe"
+            }
+            return $processId
+        }
         Start-Sleep -Seconds 1
     }
-    if (-not (Test-Pipe)) {
-        throw "The daemon does not listen at $pipe"
-    }
-    if ((Get-Service OcteliumDaemon).Status -ne "Running") {
-        throw "The daemon service is not running"
-    }
+    throw "The daemon service is not running"
+}
+
+try {
+    Invoke-Installer -ArgumentList @("-Action", "Install", "-ExecutablePath", $executable)
+    $processId = Wait-Daemon
     Assert-Log -Message "Using liboctelium"
+
+    $acl = Get-Acl -LiteralPath (Join-Path $programData "daemon-state")
+    $identities = @($acl.Access | ForEach-Object {
+        $_.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value
+    } | Sort-Object)
+    if (-not $acl.AreAccessRulesProtected -or ($identities -join ",") -ne "S-1-5-18,S-1-5-32-544") {
+        throw "The state directory of the daemon is not private: $($acl.Sddl)"
+    }
+
+    Stop-Process -Id $processId -Force
+    Wait-Daemon -PreviousProcessId $processId | Out-Null
 
     Invoke-Installer -ArgumentList @("-Action", "Stop")
     if ((Get-Service OcteliumDaemon).Status -ne "Stopped") {
@@ -75,7 +107,7 @@ try {
     Assert-Log -Message "Shutting down the daemon"
 } finally {
     if (Test-Path -LiteralPath $logPath) {
-        Get-Content -LiteralPath $logPath | Write-Host
+        Get-DaemonLog | Write-Host
     }
     Invoke-Installer -ArgumentList @("-Action", "Uninstall")
     Remove-Item -LiteralPath $directory -Recurse -Force

@@ -23,6 +23,7 @@ use crate::platform::{create_private_dir, get_hostname, new_secret_store, User};
 use crate::Opts;
 
 const LOGIN_SESSION_TIMEOUT: Duration = Duration::from_secs(10);
+const USER_NAME_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum OwnerPolicy {
@@ -83,10 +84,7 @@ impl Owner {
         let mut bound = self.inner.bound.lock().await;
 
         if self.inner.closed.is_cancelled() {
-            return Err(Error::status(
-                Code::Unavailable,
-                "The daemon is shutting down",
-            ));
+            return Err(get_closed_error());
         }
 
         if let Some(itm) = bound.as_ref() {
@@ -97,19 +95,13 @@ impl Owner {
             return Ok((itm.client.clone(), itm.principal.clone()));
         }
 
-        if let Some(owner) = &self.inner.owner {
-            if owner.id() != id {
-                return Err(get_owner_error(&owner.id()));
-            }
-        } else {
-            self.check_policy(user).await?;
-        }
+        let name = tokio::select! {
+            _ = self.inner.closed.cancelled() => return Err(get_closed_error()),
+            ret = self.check_user(user) => ret?,
+        };
 
         let client = self.new_client(&id)?;
-        let principal = Principal {
-            id,
-            name: user.name().unwrap_or_default(),
-        };
+        let principal = Principal { id, name };
 
         log::info!(
             "Bound the daemon to its owner {}",
@@ -174,6 +166,27 @@ impl Owner {
         Ok(ret)
     }
 
+    async fn check_user(&self, user: &User) -> Result<String> {
+        match &self.inner.owner {
+            Some(owner) if owner.id() != user.id() => return Err(get_owner_error(&owner.id())),
+            Some(_) => {}
+            None => self.check_policy(user).await?,
+        }
+
+        let itm = user.clone();
+        let task = tokio::task::spawn_blocking(move || itm.name());
+        let ret = tokio::time::timeout(USER_NAME_TIMEOUT, task).await;
+        if ret.is_err() {
+            log::warn!("Timed out getting the name of the OS user {}", user.id());
+        }
+
+        Ok(ret
+            .ok()
+            .and_then(|itm| itm.ok())
+            .flatten()
+            .unwrap_or_default())
+    }
+
     async fn check_policy(&self, user: &User) -> Result<()> {
         if self.inner.owner_policy != OwnerPolicy::LoginSession || user.is_superuser() {
             return Ok(());
@@ -211,6 +224,10 @@ impl ClientProvider for Owner {
 
         Ok(self.bind(&user).await?)
     }
+}
+
+fn get_closed_error() -> Error {
+    Error::status(Code::Unavailable, "The daemon is shutting down")
 }
 
 fn get_owner_error(name: &str) -> Error {

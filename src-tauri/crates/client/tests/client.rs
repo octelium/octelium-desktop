@@ -28,8 +28,8 @@ use octelium_client::error::Result;
 use octelium_client::network::NetworkState;
 use octelium_client::spec::TunnelSpec;
 use octelium_client::tunnel::{
-    NetworkConfig, PacketHandler, TunnelError, TunnelErrorCode, TunnelHost, TunnelRequest,
-    TunnelResponse, TunnelState,
+    NetworkConfig, NetworkInfo, PacketHandler, TunnelError, TunnelErrorCode, TunnelHost,
+    TunnelRequest, TunnelResponse, TunnelState,
 };
 use octelium_client::{Client, ClientOpts};
 use prost::Message;
@@ -664,6 +664,44 @@ async fn test_connect_v4_only() {
 }
 
 #[tokio::test]
+async fn test_connect_without_ipv6() {
+    let env = Env::with_tunnels(FakeTunnels::new(false)).await;
+    let c = env.authenticated_client().await;
+
+    let wait_configs = |len: usize| {
+        let env = &env;
+        wait_for(move || {
+            let itm = env.tunnels.tunnels.lock().unwrap().last().cloned()?;
+            let has_configs = itm.configs.lock().unwrap().len() == len;
+            has_configs.then_some(itm)
+        })
+    };
+    let get_error = || {
+        TunnelError::new(
+            TunnelErrorCode::Unsupported,
+            "IPv6 is disabled on this machine",
+        )
+    };
+
+    let op = c.connect(DOMAIN, None).unwrap();
+    wait_configs(1)
+        .await
+        .set_status(TunnelState::Failed, Some(get_error()));
+    wait_configs(2)
+        .await
+        .set_status(TunnelState::Connected, None);
+    assert_eq!(wait_op(&c, &op).await.state(), OperationState::Succeeded);
+    {
+        let st = env.cluster.state.lock().unwrap();
+        let modes: Vec<_> = st.initializes.iter().map(|itm| itm.l3_mode()).collect();
+        assert_eq!(modes, [initialize::L3Mode::V6, initialize::L3Mode::V4]);
+    }
+
+    let op = c.disconnect(DOMAIN).unwrap();
+    wait_op(&c, &op).await;
+}
+
+#[tokio::test]
 async fn test_drop() {
     let dir = tempfile::tempdir().unwrap();
     let c = Client::new(ClientOpts {
@@ -767,6 +805,41 @@ async fn test_tunnel_status() {
 
     tunnel.set_status_revision(TunnelState::Connected, None, 3);
     wait_for(|| (get_dns() == ["100.64.0.54"]).then_some(())).await;
+    assert!(get_domain(&c).last_error.is_none());
+
+    let err = || TunnelError::new(TunnelErrorCode::Platform, "Could not set the DNS");
+    tunnel.set_status(TunnelState::Connected, Some(err()));
+    let ret = wait_for(|| get_domain(&c).last_error).await;
+    assert_eq!(ret.code(), ErrorCode::DnsConfigurationFailed);
+    assert!(!ret.retryable);
+    assert_eq!(conn_state(&c), ConnState::Connected);
+
+    let info = NetworkInfo {
+        device_name: "octelium-abcdef".to_string(),
+        mtu: 1280,
+        is_dns_configured: true,
+    };
+    tunnel.handler.on_network(info);
+    wait_for(|| {
+        get_domain(&c)
+            .last_error
+            .filter(|itm| itm.code() == ErrorCode::NetworkConfigurationFailed)
+    })
+    .await;
+    assert_eq!(
+        get_domain(&c).connection.unwrap().device_name,
+        "octelium-abcdef"
+    );
+
+    tunnel.handler.on_network(NetworkInfo::default());
+    wait_for(|| {
+        let connection = get_domain(&c).connection?;
+        connection.device_name.is_empty().then_some(())
+    })
+    .await;
+
+    tunnel.set_status(TunnelState::Connected, None);
+    wait_for(|| get_domain(&c).last_error.is_none().then_some(())).await;
 
     let op = c.disconnect(DOMAIN).unwrap();
     wait_op(&c, &op).await;

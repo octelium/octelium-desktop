@@ -27,6 +27,7 @@ pub struct NetworkPath {
     pub is_satisfied: bool,
     pub interface_name: String,
     pub gateways: Vec<String>,
+    pub addresses: Vec<String>,
     pub has_ipv4: bool,
     pub has_ipv6: bool,
 }
@@ -50,14 +51,20 @@ impl From<NetworkPath> for NetworkState {
             families.push("v6");
         }
 
+        let mut id = format!(
+            "{}/{}/{}",
+            arg.interface_name,
+            arg.gateways.join(","),
+            families.join(",")
+        );
+        if !arg.addresses.is_empty() {
+            arg.addresses.sort();
+            id = format!("{id}/{}", arg.addresses.join(","));
+        }
+
         Self {
             is_available: true,
-            id: format!(
-                "{}/{}/{}",
-                arg.interface_name,
-                arg.gateways.join(","),
-                families.join(",")
-            ),
+            id,
         }
     }
 }
@@ -192,6 +199,7 @@ pub(crate) struct Route {
     pub metric: u32,
     pub interface_name: String,
     pub gateway: String,
+    pub addresses: Vec<String>,
 }
 
 #[cfg(any(target_os = "linux", windows, test))]
@@ -207,6 +215,12 @@ pub(crate) fn get_path(routes: &[Route]) -> NetworkPath {
             .filter(|itm| itm.is_default && itm.is_v6 == is_v6)
             .min_by_key(|itm| itm.metric)
     };
+    let get_local_route = |is_v6: bool| {
+        routes
+            .iter()
+            .filter(|itm| itm.is_v6 == is_v6 && !is_tunnel(&itm.interface_name))
+            .min_by_key(|itm| (itm.metric, itm.interface_name.as_str()))
+    };
 
     let mut ret = NetworkPath::default();
 
@@ -214,6 +228,7 @@ pub(crate) fn get_path(routes: &[Route]) -> NetworkPath {
         ret.has_ipv4 = true;
         ret.interface_name = itm.interface_name.clone();
         ret.gateways.push(itm.gateway.clone());
+        ret.addresses.extend(itm.addresses.iter().cloned());
     }
 
     if let Some(itm) = get_default_route(true) {
@@ -222,16 +237,15 @@ pub(crate) fn get_path(routes: &[Route]) -> NetworkPath {
             ret.interface_name = itm.interface_name.clone();
         }
         ret.gateways.push(itm.gateway.clone());
+        ret.addresses.extend(itm.addresses.iter().cloned());
     }
 
     if !ret.has_ipv4 && !ret.has_ipv6 {
-        let route = routes
-            .iter()
-            .filter(|itm| !itm.is_v6 && !is_tunnel(&itm.interface_name))
-            .min_by_key(|itm| (itm.metric, itm.interface_name.as_str()));
-        if let Some(itm) = route {
-            ret.has_ipv4 = true;
+        if let Some(itm) = get_local_route(false).or_else(|| get_local_route(true)) {
+            ret.has_ipv4 = !itm.is_v6;
+            ret.has_ipv6 = itm.is_v6;
             ret.interface_name = itm.interface_name.clone();
+            ret.addresses = itm.addresses.clone();
         }
     }
 
@@ -247,6 +261,11 @@ fn parse_routes(v4: &str, v6: &str) -> Vec<Route> {
     let is_usable = |flags: &str| {
         u32::from_str_radix(flags, 16).is_ok_and(|itm| itm & RTF_UP != 0 && itm & RTF_REJECT == 0)
     };
+    let is_local_v6 = |destination: &str| {
+        ["fe8", "fe9", "fea", "feb", "ff"]
+            .iter()
+            .any(|itm| destination.starts_with(itm))
+    };
 
     let v4 = v4
         .lines()
@@ -259,18 +278,22 @@ fn parse_routes(v4: &str, v6: &str) -> Vec<Route> {
             metric: itm[6].parse().unwrap_or(u32::MAX),
             interface_name: itm[0].to_string(),
             gateway: itm[2].to_string(),
+            addresses: Vec::new(),
         });
 
     let v6 = v6
         .lines()
         .map(|itm| itm.split_whitespace().collect::<Vec<_>>())
-        .filter(|itm| itm.len() >= 10 && itm[9] != "lo" && is_usable(itm[8]))
+        .filter(|itm| {
+            itm.len() >= 10 && itm[9] != "lo" && is_usable(itm[8]) && !is_local_v6(itm[0])
+        })
         .map(|itm| Route {
             is_v6: true,
             is_default: itm[1] == "00" && itm[0].chars().all(|c| c == '0'),
             metric: u32::from_str_radix(itm[5], 16).unwrap_or(u32::MAX),
             interface_name: itm[9].to_string(),
             gateway: itm[4].to_string(),
+            addresses: Vec::new(),
         });
 
     v4.chain(v6).collect()
@@ -289,6 +312,7 @@ mod tests {
             gateways: vec!["fe80::1".to_string(), "192.168.1.1".to_string()],
             has_ipv4: true,
             has_ipv6: true,
+            ..Default::default()
         };
 
         assert_eq!(
@@ -297,6 +321,14 @@ mod tests {
                 is_available: true,
                 id: "en0/192.168.1.1,fe80::1/v4,v6".to_string(),
             }
+        );
+        assert_eq!(
+            NetworkState::from(NetworkPath {
+                addresses: vec!["fd00::/64".to_string(), "192.168.1.2".to_string()],
+                ..path.clone()
+            })
+            .id,
+            "en0/192.168.1.1,fe80::1/v4,v6/192.168.1.2,fd00::/64"
         );
 
         for path in [
@@ -398,6 +430,10 @@ mod tests {
             metric,
             interface_name: interface_name.to_string(),
             gateway: gateway.to_string(),
+            addresses: vec![format!(
+                "{interface_name}-{}",
+                if is_v6 { "v6" } else { "v4" }
+            )],
         };
 
         let routes = [
@@ -413,6 +449,7 @@ mod tests {
                 is_satisfied: true,
                 interface_name: "Ethernet".to_string(),
                 gateways: vec!["10.0.0.1".to_string(), "fe80::1".to_string()],
+                addresses: vec!["Ethernet-v4".to_string(), "Ethernet-v6".to_string()],
                 has_ipv4: true,
                 has_ipv6: true,
             }
@@ -423,6 +460,7 @@ mod tests {
             NetworkPath {
                 is_satisfied: true,
                 interface_name: "Ethernet 2".to_string(),
+                addresses: vec!["Ethernet 2-v4".to_string()],
                 has_ipv4: true,
                 ..Default::default()
             }
@@ -432,6 +470,19 @@ mod tests {
             get_path(&[
                 get_route(false, false, 1, "octelium-abcdef", "0.0.0.0"),
                 get_route(true, false, 1, "Ethernet", "::"),
+            ]),
+            NetworkPath {
+                is_satisfied: true,
+                interface_name: "Ethernet".to_string(),
+                addresses: vec!["Ethernet-v6".to_string()],
+                has_ipv6: true,
+                ..Default::default()
+            }
+        );
+        assert_eq!(
+            get_path(&[
+                get_route(false, false, 1, "octelium-abcdef", "0.0.0.0"),
+                get_route(true, false, 1, "octelium-abcdef", "::"),
             ]),
             NetworkPath::default()
         );
@@ -461,6 +512,7 @@ mod tests {
                 ],
                 has_ipv4: true,
                 has_ipv6: true,
+                ..Default::default()
             }
         );
 
@@ -476,6 +528,15 @@ mod tests {
         let v4 = format!("{v4}eth0\t0002A8C0\t00000000\t0001\t0\t0\t100\t00FFFFFF\t0\t0\t0\n");
         let ret = parse_routes(&v4, "");
         assert!(ret.is_satisfied && ret.has_ipv4);
+        assert_eq!(ret.interface_name, "eth0");
+
+        let v6 = "fe800000000000000000000000000000 40 00000000000000000000000000000000 00 00000000000000000000000000000000 00000100 00000001 00000000 00000001 eth0\n\
+            ff000000000000000000000000000000 08 00000000000000000000000000000000 00 00000000000000000000000000000000 00000100 00000001 00000000 00000001 eth0\n";
+        assert_eq!(parse_routes("", v6), NetworkPath::default());
+
+        let v6 = format!("{v6}fd000000000000000000000000000000 40 00000000000000000000000000000000 00 00000000000000000000000000000000 00000100 00000001 00000000 00000001 eth0\n");
+        let ret = parse_routes("", &v6);
+        assert!(ret.is_satisfied && ret.has_ipv6 && !ret.has_ipv4);
         assert_eq!(ret.interface_name, "eth0");
 
         assert_eq!(parse_routes("", ""), NetworkPath::default());

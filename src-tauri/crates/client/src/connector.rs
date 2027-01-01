@@ -31,11 +31,12 @@ const STATE_TIMEOUT: Duration = Duration::from_secs(20);
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(300);
 const ACCESS_TOKEN_RENEW_INTERVAL: Duration = Duration::from_secs(60);
 const HOST_APPLY_TIMEOUT: Duration = Duration::from_secs(25);
+const MAX_PENDING_STATES: usize = 64;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ConnectEvent {
     Connecting(Option<Error>),
-    Connected(ConnectionStatus),
+    Connected(ConnectionStatus, Option<Error>),
     Reconnecting(Option<Error>, Option<ConnectionStatus>),
 }
 
@@ -226,7 +227,7 @@ impl Runner<'_> {
     }
 
     fn set_fallback(&mut self, err: Option<&Error>) -> bool {
-        if err.and_then(Error::code) != Some(Code::InvalidArgument) {
+        if !needs_fallback(err) {
             return false;
         }
 
@@ -275,7 +276,7 @@ impl Runner<'_> {
                 })??;
 
         let revision = tunnel.set_config(&self.get_tunnel_config(&state))?;
-        let mut pending = VecDeque::from([(revision, state.clone())]);
+        let mut pending = VecDeque::from([(revision, get_status_state(&state))]);
         let mut applied = None;
 
         let mut status_rx = handler.status.subscribe();
@@ -324,7 +325,10 @@ impl Runner<'_> {
                                 );
                             }
                             is_connected = true;
-                            self.conn.notify(ConnectEvent::Connected(get_connection(state)));
+                            self.conn.notify(ConnectEvent::Connected(
+                                get_connection(state),
+                                handler.get_platform_error(),
+                            ));
                         }
                         (
                             TunnelState::Connected
@@ -366,7 +370,10 @@ impl Runner<'_> {
                         .as_ref()
                         .filter(|_| is_connected && handler.is_connected())
                     {
-                        self.conn.notify(ConnectEvent::Connected(get_connection(state)));
+                        self.conn.notify(ConnectEvent::Connected(
+                            get_connection(state),
+                            handler.get_platform_error(),
+                        ));
                     }
                 }
                 _ = keepalive.tick() => {
@@ -404,7 +411,12 @@ impl Runner<'_> {
                     }
 
                     match tunnel.set_config(&self.get_tunnel_config(&next)) {
-                        Ok(revision) => pending.push_back((revision, next.clone())),
+                        Ok(revision) => {
+                            if pending.len() >= MAX_PENDING_STATES {
+                                pending.pop_front();
+                            }
+                            pending.push_back((revision, get_status_state(&next)));
+                        }
                         Err(err) => {
                             log::error!("Could not handle the Connection state: {err}");
                             continue;
@@ -513,6 +525,15 @@ impl Handler {
 
     fn is_connected(&self) -> bool {
         self.status.borrow().state == TunnelState::Connected
+    }
+
+    fn get_platform_error(&self) -> Option<Error> {
+        self.status
+            .borrow()
+            .error
+            .clone()
+            .filter(|itm| itm.code == TunnelErrorCode::Platform)
+            .map(Error::Tunnel)
     }
 }
 
@@ -667,6 +688,14 @@ fn get_closed_error(err: Option<Error>) -> Error {
     }
 }
 
+fn get_status_state(arg: &ConnectionState) -> ConnectionState {
+    ConnectionState {
+        addresses: arg.addresses.clone(),
+        dns: arg.dns.clone(),
+        ..Default::default()
+    }
+}
+
 fn get_keepalive_request() -> ConnectRequest {
     ConnectRequest {
         r#type: Some(ConnectRequestType::KeepAlive(KeepAlive {
@@ -688,6 +717,13 @@ fn should_skip_response(msg: &ConnectResponse, init_at: Option<SystemTime>) -> b
 
 fn is_unauthenticated(err: Option<&Error>) -> bool {
     err.and_then(Error::code) == Some(Code::Unauthenticated)
+}
+
+fn needs_fallback(err: Option<&Error>) -> bool {
+    match err {
+        Some(Error::Tunnel(err)) => err.code == TunnelErrorCode::Unsupported,
+        err => err.and_then(Error::code) == Some(Code::InvalidArgument),
+    }
 }
 
 fn needs_reconnect(err: &Error) -> bool {
@@ -718,6 +754,22 @@ mod tests {
         ] {
             assert_eq!(needs_reconnect(&err), expected, "{err:?}");
         }
+    }
+
+    #[test]
+    fn test_needs_fallback() {
+        let get_err = |code| Error::Tunnel(TunnelError::new(code, ""));
+
+        for (err, expected) in [
+            (Error::status(Code::InvalidArgument, ""), true),
+            (Error::status(Code::Unavailable, ""), false),
+            (get_err(TunnelErrorCode::Unsupported), true),
+            (get_err(TunnelErrorCode::InvalidArgument), false),
+            (get_err(TunnelErrorCode::Platform), false),
+        ] {
+            assert_eq!(needs_fallback(Some(&err)), expected, "{err:?}");
+        }
+        assert!(!needs_fallback(None));
     }
 
     #[test]

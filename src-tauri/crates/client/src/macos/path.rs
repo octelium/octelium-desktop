@@ -111,6 +111,7 @@ unsafe fn get_network_path(path: NwObject) -> NetworkPath {
         is_satisfied: nw_path_get_status(path) == PATH_STATUS_SATISFIED,
         interface_name,
         gateways: gateways.take(),
+        addresses: Vec::new(),
         has_ipv4: nw_path_has_ipv4(path),
         has_ipv6: nw_path_has_ipv6(path),
     }

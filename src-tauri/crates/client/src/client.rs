@@ -10,12 +10,13 @@ use tonic::Code;
 use crate::api::authv1::register_device_request::{info::OsType, Info as RegisterDeviceInfo};
 use crate::api::daemonv1::authenticate_request::Type as AuthenticateType;
 use crate::api::daemonv1::authentication_status::State as AuthState;
+use crate::api::daemonv1::connection_options::dns;
 use crate::api::daemonv1::connection_status::State as ConnState;
 use crate::api::daemonv1::error::Code as ErrorCode;
 use crate::api::daemonv1::operation::{State as OperationState, Type as OperationType};
 use crate::api::daemonv1::{
-    self, action, AuthenticateRequest, ConnectionOptions, DomainSettings, GetApiCredentialResponse,
-    GetStatusResponse,
+    self, action, AuthenticateRequest, ConnectionOptions, ConnectionStatus, DomainSettings,
+    GetApiCredentialResponse, GetStatusResponse,
 };
 use crate::api::userv1::get_status_response::user::spec::Type as UserType;
 use crate::api::{authv1, configv1};
@@ -744,14 +745,14 @@ impl Client {
                     d.connection = connection;
                     err
                 }
-                ConnectEvent::Connected(connection) => {
+                ConnectEvent::Connected(connection, err) => {
                     d.conn_state = ConnState::Connected;
                     d.connected_at = connection
                         .connected_at
                         .or(d.connected_at)
                         .or_else(|| Some(SystemTime::now().into()));
+                    d.last_err = err.map(|err| get_degraded_error(&err, &connection));
                     d.connection = Some(connection);
-                    d.last_err = None;
                     st.finish_operation(id, None);
                     return true;
                 }
@@ -1500,6 +1501,20 @@ fn get_access_token(arg: configv1::state::Domain) -> Result<String> {
         .map(|itm| itm.access_token)
         .filter(|itm| !itm.is_empty())
         .ok_or(Error::AuthenticationRequired)
+}
+
+fn get_degraded_error(err: &Error, connection: &ConnectionStatus) -> daemonv1::Error {
+    let needs_dns = connection.dns.as_ref().is_some_and(|itm| {
+        !itm.is_configured && !itm.servers.is_empty() && itm.mode() != dns::Mode::Disabled
+    });
+
+    let mut ret = get_error(err, ErrorCode::NetworkConfigurationFailed);
+    if needs_dns {
+        ret.set_code(ErrorCode::DnsConfigurationFailed);
+    }
+    ret.retryable = false;
+
+    ret
 }
 
 fn get_unknown_domain_error(domain: &str) -> Error {

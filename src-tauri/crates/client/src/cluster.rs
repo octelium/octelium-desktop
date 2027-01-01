@@ -3,6 +3,7 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use hyper_util::client::legacy::connect::HttpConnector;
 use tokio_stream::wrappers::UnboundedReceiverStream;
 use tonic::transport::{Channel, ClientTlsConfig, Endpoint};
 use tonic::{Code, Request, Response, Status, Streaming};
@@ -11,6 +12,7 @@ use crate::api::authv1::main_service_client::MainServiceClient as AuthClient;
 use crate::api::userv1::main_service_client::MainServiceClient as UserClient;
 use crate::api::{authv1, userv1};
 use crate::error::{Error, Result};
+use crate::resolver::Resolver;
 
 const AUTH_METADATA_KEY: &str = "x-octelium-auth";
 const REFRESH_TOKEN_METADATA_KEY: &str = "x-octelium-refresh-token";
@@ -37,9 +39,18 @@ pub fn get_channel_factory(user_agent: impl Into<String>) -> ChannelFactory {
                 .keep_alive_timeout(KEEPALIVE_TIMEOUT)
                 .tls_config(ClientTlsConfig::new().with_native_roots())
                 .map_err(get_err)?
-                .connect_lazy(),
+                .connect_with_connector_lazy(get_connector()),
         )
     })
+}
+
+fn get_connector() -> HttpConnector<Resolver> {
+    let mut ret = HttpConnector::new_with_resolver(Resolver::default());
+    ret.enforce_http(false);
+    ret.set_nodelay(true);
+    ret.set_connect_timeout(Some(CONNECT_TIMEOUT));
+
+    ret
 }
 
 pub struct ClusterClient {

@@ -42,6 +42,7 @@ pub struct Library {
     tunnel_send_packets: octelium_tunnel_send_packets_fn,
     tunnel_free: octelium_tunnel_free_fn,
     cleanup: octelium_cleanup_fn,
+    needs_cleanup: AtomicBool,
     _lib: libloading::Library,
 }
 
@@ -79,6 +80,7 @@ impl Library {
                     .map_err(get_err)?,
                 tunnel_free: *lib.get(b"octelium_tunnel_free\0").map_err(get_err)?,
                 cleanup: *lib.get(b"octelium_cleanup\0").map_err(get_err)?,
+                needs_cleanup: AtomicBool::new(false),
                 _lib: lib,
             }))
         }
@@ -89,7 +91,14 @@ impl Library {
     }
 
     pub fn cleanup(&self) -> std::result::Result<(), TunnelError> {
-        self.check(unsafe { (self.cleanup)() })
+        let ret = self.check(unsafe { (self.cleanup)() });
+        self.needs_cleanup.store(ret.is_err(), Ordering::Release);
+
+        ret
+    }
+
+    pub fn needs_cleanup(&self) -> bool {
+        self.needs_cleanup.load(Ordering::Acquire)
     }
 
     fn check(&self, code: i32) -> std::result::Result<(), TunnelError> {
@@ -183,6 +192,7 @@ impl TunnelFactory for LibOctelium {
         Ok(Arc::new(LibTunnel {
             lib: self.lib.clone(),
             tunnel,
+            is_native: self.platform == Platform::Native,
             is_closed: AtomicBool::new(false),
             ctx: Mutex::new(Some(ctx)),
         }))
@@ -207,6 +217,7 @@ struct Context {
 struct LibTunnel {
     lib: Arc<Library>,
     tunnel: u64,
+    is_native: bool,
     is_closed: AtomicBool,
     ctx: Mutex<Option<Box<Context>>>,
 }
@@ -267,6 +278,12 @@ impl Tunnel for LibTunnel {
 
         unsafe { (self.lib.tunnel_free)(self.tunnel) };
         self.ctx.lock().unwrap().take();
+
+        if self.is_native {
+            if let Err(err) = self.lib.cleanup() {
+                log::warn!("Could not clean up after the tunnel: {err}");
+            }
+        }
     }
 }
 
@@ -344,13 +361,12 @@ unsafe extern "C" fn on_event(ctx: *mut c_void, event: *const octelium_event_t) 
             log::log!(target: "liboctelium", level, "{}", get_string(ev.message));
         }
         OCTELIUM_EVENT_NETWORK => {
-            if let Some(info) = ev.network_info.as_ref() {
-                ctx.handler.on_network(NetworkInfo {
-                    device_name: get_string(info.device_name),
-                    mtu: info.mtu,
-                    is_dns_configured: info.is_dns_configured != 0,
-                });
-            }
+            let info = ev.network_info.as_ref().map(|itm| NetworkInfo {
+                device_name: get_string(itm.device_name),
+                mtu: itm.mtu,
+                is_dns_configured: itm.is_dns_configured != 0,
+            });
+            ctx.handler.on_network(info.unwrap_or_default());
         }
         _ => {}
     }

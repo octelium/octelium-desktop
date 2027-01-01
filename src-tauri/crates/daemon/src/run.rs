@@ -1,21 +1,26 @@
-use std::fs::File;
+use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use octelium_client::cluster::get_channel_factory;
 use octelium_client::liboctelium::{get_library_path, LibOctelium, Library, Platform};
 use octelium_daemon::Opts;
 use tokio_util::sync::CancellationToken;
+use tokio_util::task::AbortOnDropHandle;
 
 use crate::args::Args;
 use crate::VERSION;
 
+const CLEANUP_INTERVAL: Duration = Duration::from_secs(60);
+const RUNTIME_STOP_TIMEOUT: Duration = Duration::from_secs(5);
+
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-pub fn init_logger(is_debug: bool, file: Option<File>) {
+pub fn init_logger(is_debug: bool, file: Option<Box<dyn Write + Send>>) {
     let mut ret = env_logger::Builder::new();
     if let Some(file) = file {
-        ret.target(env_logger::Target::Pipe(Box::new(file)));
+        ret.target(env_logger::Target::Pipe(file));
     }
 
     ret.filter_level(if is_debug {
@@ -29,7 +34,11 @@ pub fn init_logger(is_debug: bool, file: Option<File>) {
     .init();
 }
 
-pub fn run(args: Args, cancel: CancellationToken) -> Result<()> {
+pub fn run(
+    args: Args,
+    cancel: CancellationToken,
+    on_ready: impl FnOnce() + Send + 'static,
+) -> Result<()> {
     let state_dir = args.get_state_dir();
 
     let lib_path = match args.lib {
@@ -53,12 +62,17 @@ pub fn run(args: Args, cancel: CancellationToken) -> Result<()> {
         version: VERSION.to_string(),
         channels: get_channel_factory(format!("octelium-desktop-daemon/{VERSION}")),
         tunnels: Arc::new(LibOctelium {
-            lib,
+            lib: lib.clone(),
             platform: Platform::Native,
         }),
+        on_ready: Box::new(on_ready),
     };
 
-    tokio::runtime::Runtime::new()?.block_on(async move {
+    let runtime = tokio::runtime::Runtime::new()?;
+
+    let ret = runtime.block_on(async move {
+        let _cleanup_task = AbortOnDropHandle::new(tokio::spawn(run_cleanup(lib)));
+
         let guard = cancel.clone();
         let mut signals = Signals::new()?;
         tokio::spawn(async move {
@@ -69,7 +83,27 @@ pub fn run(args: Args, cancel: CancellationToken) -> Result<()> {
         octelium_daemon::run(opts, cancel).await?;
 
         Ok(())
-    })
+    });
+
+    runtime.shutdown_timeout(RUNTIME_STOP_TIMEOUT);
+
+    ret
+}
+
+async fn run_cleanup(lib: Arc<Library>) {
+    loop {
+        tokio::time::sleep(CLEANUP_INTERVAL).await;
+        if !lib.needs_cleanup() {
+            continue;
+        }
+
+        let lib = lib.clone();
+        match tokio::task::spawn_blocking(move || lib.cleanup()).await {
+            Ok(Ok(())) => log::info!("Cleaned up after the previous tunnels"),
+            Ok(Err(err)) => log::warn!("Could not clean up after the previous tunnels: {err}"),
+            Err(err) => log::warn!("Could not clean up after the previous tunnels: {err}"),
+        }
+    }
 }
 
 fn get_executable_path() -> std::io::Result<PathBuf> {
