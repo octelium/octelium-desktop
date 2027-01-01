@@ -200,7 +200,7 @@ async fn test_daemon() {
     );
 
     let state_dir = env.dir.path().join("state").join("users").join(id);
-    for itm in ["octelium.db", "state-key", "installation-id"] {
+    for itm in ["octelium.db", "state-key"] {
         let info = std::fs::metadata(state_dir.join(itm)).unwrap();
         assert!(info.is_file(), "{itm}");
 

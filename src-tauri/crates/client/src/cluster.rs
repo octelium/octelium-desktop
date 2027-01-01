@@ -10,7 +10,7 @@ use tonic::{Code, Request, Response, Status, Streaming};
 
 use crate::api::authv1::main_service_client::MainServiceClient as AuthClient;
 use crate::api::userv1::main_service_client::MainServiceClient as UserClient;
-use crate::api::{authv1, userv1};
+use crate::api::{authv1, metav1, userv1};
 use crate::error::{Error, Result};
 use crate::resolver::Resolver;
 
@@ -121,16 +121,20 @@ impl ClusterClient {
         let mut c = self.get_auth_client(domain)?;
 
         let req = get_request(
-            authv1::RegisterDeviceRequest {
-                info: Some(info.clone()),
-            },
+            authv1::RegisterDeviceRequest { info: Some(info) },
             REFRESH_TOKEN_METADATA_KEY,
             Some(refresh_token),
         )?;
-        match call(c.register_device(req)).await {
-            Err(err) if err.code() == Some(Code::Unimplemented) => {}
-            ret => return ret.map(|_| ()),
-        }
+        call(c.register_device(req)).await.map(|_| ())
+    }
+
+    pub async fn register_device_legacy(
+        &self,
+        domain: &str,
+        info: authv1::register_device_request::Info,
+        refresh_token: &str,
+    ) -> Result<()> {
+        let mut c = self.get_auth_client(domain)?;
 
         let req = get_request(
             authv1::RegisterDeviceBeginRequest { info: Some(info) },
@@ -145,6 +149,138 @@ impl ClusterClient {
             Some(refresh_token),
         )?;
         call(c.register_device_finish(req)).await.map(|_| ())
+    }
+
+    pub async fn run_device_probe_begin(
+        &self,
+        domain: &str,
+        req: authv1::RunDeviceProbeBeginRequest,
+        refresh_token: &str,
+    ) -> Result<authv1::RunDeviceProbeBeginResponse> {
+        let mut c = self.get_auth_client(domain)?;
+        let req = get_request(req, REFRESH_TOKEN_METADATA_KEY, Some(refresh_token))?;
+        call(c.run_device_probe_begin(req)).await
+    }
+
+    pub async fn run_device_probe_finish(
+        &self,
+        domain: &str,
+        req: authv1::RunDeviceProbeFinishRequest,
+        refresh_token: &str,
+    ) -> Result<authv1::RunDeviceProbeFinishResponse> {
+        let mut c = self.get_auth_client(domain)?;
+        let req = get_request(req, REFRESH_TOKEN_METADATA_KEY, Some(refresh_token))?;
+        call(c.run_device_probe_finish(req)).await
+    }
+
+    pub async fn get_available_authenticator(
+        &self,
+        domain: &str,
+        req: authv1::GetAvailableAuthenticatorRequest,
+        refresh_token: &str,
+    ) -> Result<authv1::GetAvailableAuthenticatorResponse> {
+        let mut c = self.get_auth_client(domain)?;
+        let req = get_request(req, REFRESH_TOKEN_METADATA_KEY, Some(refresh_token))?;
+        call(c.get_available_authenticator(req)).await
+    }
+
+    pub async fn get_authenticator(
+        &self,
+        domain: &str,
+        req: metav1::GetOptions,
+        refresh_token: &str,
+    ) -> Result<authv1::Authenticator> {
+        let mut c = self.get_auth_client(domain)?;
+        let req = get_request(req, REFRESH_TOKEN_METADATA_KEY, Some(refresh_token))?;
+        call(c.get_authenticator(req)).await
+    }
+
+    pub async fn list_authenticator(
+        &self,
+        domain: &str,
+        req: authv1::ListAuthenticatorOptions,
+        refresh_token: &str,
+    ) -> Result<authv1::AuthenticatorList> {
+        let mut c = self.get_auth_client(domain)?;
+        let req = get_request(req, REFRESH_TOKEN_METADATA_KEY, Some(refresh_token))?;
+        call(c.list_authenticator(req)).await
+    }
+
+    pub async fn create_authenticator(
+        &self,
+        domain: &str,
+        req: authv1::CreateAuthenticatorRequest,
+        refresh_token: &str,
+    ) -> Result<authv1::Authenticator> {
+        let mut c = self.get_auth_client(domain)?;
+        let req = get_request(req, REFRESH_TOKEN_METADATA_KEY, Some(refresh_token))?;
+        call(c.create_authenticator(req)).await
+    }
+
+    pub async fn update_authenticator(
+        &self,
+        domain: &str,
+        req: authv1::Authenticator,
+        refresh_token: &str,
+    ) -> Result<authv1::Authenticator> {
+        let mut c = self.get_auth_client(domain)?;
+        let req = get_request(req, REFRESH_TOKEN_METADATA_KEY, Some(refresh_token))?;
+        call(c.update_authenticator(req)).await
+    }
+
+    pub async fn delete_authenticator(
+        &self,
+        domain: &str,
+        req: metav1::DeleteOptions,
+        refresh_token: &str,
+    ) -> Result<metav1::OperationResult> {
+        let mut c = self.get_auth_client(domain)?;
+        let req = get_request(req, REFRESH_TOKEN_METADATA_KEY, Some(refresh_token))?;
+        call(c.delete_authenticator(req)).await
+    }
+
+    pub async fn register_authenticator_begin(
+        &self,
+        domain: &str,
+        req: authv1::RegisterAuthenticatorBeginRequest,
+        refresh_token: &str,
+    ) -> Result<authv1::RegisterAuthenticatorBeginResponse> {
+        let mut c = self.get_auth_client(domain)?;
+        let req = get_request(req, REFRESH_TOKEN_METADATA_KEY, Some(refresh_token))?;
+        call(c.register_authenticator_begin(req)).await
+    }
+
+    pub async fn register_authenticator_finish(
+        &self,
+        domain: &str,
+        req: authv1::RegisterAuthenticatorFinishRequest,
+        refresh_token: &str,
+    ) -> Result<authv1::RegisterAuthenticatorFinishResponse> {
+        let mut c = self.get_auth_client(domain)?;
+        let req = get_request(req, REFRESH_TOKEN_METADATA_KEY, Some(refresh_token))?;
+        call(c.register_authenticator_finish(req)).await
+    }
+
+    pub async fn authenticate_authenticator_begin(
+        &self,
+        domain: &str,
+        req: authv1::AuthenticateAuthenticatorBeginRequest,
+        refresh_token: &str,
+    ) -> Result<authv1::AuthenticateAuthenticatorBeginResponse> {
+        let mut c = self.get_auth_client(domain)?;
+        let req = get_request(req, REFRESH_TOKEN_METADATA_KEY, Some(refresh_token))?;
+        call(c.authenticate_authenticator_begin(req)).await
+    }
+
+    pub async fn authenticate_with_authenticator(
+        &self,
+        domain: &str,
+        req: authv1::AuthenticateWithAuthenticatorRequest,
+        refresh_token: &str,
+    ) -> Result<authv1::SessionToken> {
+        let mut c = self.get_auth_client(domain)?;
+        let req = get_request(req, REFRESH_TOKEN_METADATA_KEY, Some(refresh_token))?;
+        call(c.authenticate_with_authenticator(req)).await
     }
 
     pub async fn get_status(

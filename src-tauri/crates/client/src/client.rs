@@ -1,13 +1,13 @@
 use std::collections::{BTreeMap, HashMap};
+use std::fs::File;
 use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
 
-use tokio::sync::watch;
+use tokio::sync::{watch, OwnedMutexGuard};
 use tokio_util::sync::CancellationToken;
 use tonic::Code;
 
-use crate::api::authv1::register_device_request::{info::OsType, Info as RegisterDeviceInfo};
 use crate::api::daemonv1::authenticate_request::Type as AuthenticateType;
 use crate::api::daemonv1::authentication_status::State as AuthState;
 use crate::api::daemonv1::connection_options::dns;
@@ -18,12 +18,12 @@ use crate::api::daemonv1::{
     self, action, AuthenticateRequest, ConnectionOptions, ConnectionStatus, DomainSettings,
     GetApiCredentialResponse, GetStatusResponse,
 };
-use crate::api::userv1::get_status_response::user::spec::Type as UserType;
 use crate::api::{authv1, configv1};
 use crate::auth::{Callback, WebAuthenticator, WEB_AUTHENTICATION_TIMEOUT};
 use crate::cluster::{ChannelFactory, ClusterClient};
 use crate::connector::{Connect, ConnectEvent, Connector};
 use crate::db::Db;
+use crate::device::Device;
 use crate::domain::Domain;
 use crate::error::{get_error, Error, Result};
 use crate::job::Job;
@@ -31,8 +31,8 @@ use crate::network::NetworkWatcher;
 use crate::operation::Operation;
 use crate::options::{canonicalize_domain, get_connect_options, normalize_connection_options};
 use crate::session::{
-    get_access_token_expires_at, get_access_token_renew_at, get_device_hostname, get_device_id,
-    has_valid_refresh_token, needs_new_access_token, DeviceInfo,
+    get_access_token_expires_at, get_access_token_renew_at, has_valid_refresh_token,
+    needs_new_access_token,
 };
 
 const RECONCILE_INTERVAL: Duration = Duration::from_secs(30);
@@ -41,10 +41,11 @@ const CLUSTER_CALL_TIMEOUT: Duration = Duration::from_secs(10);
 const ACCESS_TOKEN_TIMEOUT: Duration = Duration::from_secs(25);
 const REFRESH_MIN_INTERVAL: Duration = Duration::from_secs(10);
 const REFRESH_MAX_INTERVAL: Duration = Duration::from_secs(300);
+const POST_AUTHENTICATION_TIMEOUT: Duration = Duration::from_secs(60);
 
 pub struct ClientOpts {
     pub db: Db,
-    pub device: DeviceInfo,
+    pub device: Arc<dyn Device>,
     pub channels: ChannelFactory,
     pub callback: Callback,
     pub connector: Arc<dyn Connector>,
@@ -58,7 +59,7 @@ pub struct Client {
 struct Inner {
     instance_id: String,
     db: Db,
-    device: DeviceInfo,
+    device: Arc<dyn Device>,
     cluster: ClusterClient,
     callback: Callback,
     connector: Arc<dyn Connector>,
@@ -227,6 +228,10 @@ impl Client {
 
     pub(crate) fn cluster(&self) -> &ClusterClient {
         &self.inner.cluster
+    }
+
+    pub(crate) fn device(&self) -> &dyn Device {
+        &*self.inner.device
     }
 
     pub fn get_status(&self) -> GetStatusResponse {
@@ -492,11 +497,8 @@ impl Client {
             )
             .await?;
 
-        self.commit_session(domain, id, token.clone())?;
-
-        if let Err(err) = self.do_post_auth(domain, &token).await {
-            log::debug!("Could not finish the post-authentication steps of {domain}: {err}");
-        }
+        self.commit_session(domain, id, token)?;
+        self.run_post_auth(domain).await;
 
         Ok(())
     }
@@ -517,48 +519,28 @@ impl Client {
         self.inner.db.set_session_token(domain, token)
     }
 
-    async fn do_post_auth(&self, domain: &str, token: &authv1::SessionToken) -> Result<()> {
-        let st = self
-            .cluster()
-            .get_status(domain, &token.access_token)
-            .await?;
+    async fn run_post_auth(&self, domain: &str) {
+        let job = Job::new();
+        let canceled = CancellationToken::new();
+        let guard = canceled.clone().drop_guard();
 
-        let is_human = st
-            .user
-            .and_then(|itm| itm.spec)
-            .is_some_and(|itm| itm.r#type() == UserType::Human);
-        if !is_human {
-            return Ok(());
-        }
-
-        let os_type = if cfg!(target_os = "macos") {
-            OsType::Mac
-        } else if cfg!(target_os = "windows") {
-            OsType::Windows
-        } else {
-            OsType::Linux
-        };
-
-        let ret = self
-            .cluster()
-            .register_device(
-                domain,
-                RegisterDeviceInfo {
-                    os_type: os_type as i32,
-                    hostname: get_device_hostname(&self.inner.device.name),
-                    id: get_device_id(&self.inner.device.installation_id),
-                    ..Default::default()
-                },
-                &token.refresh_token,
-            )
-            .await;
-
-        match ret {
-            Err(err) if err.code() == Some(Code::AlreadyExists) => {
-                log::debug!("The Device is already registered to {domain}");
-                Ok(())
+        let c = self.clone();
+        let name = domain.to_string();
+        job.start(async move {
+            let closed = c.closed();
+            let ret = tokio::select! {
+                _ = closed.cancelled() => return,
+                _ = canceled.cancelled() => return,
+                ret = c.do_post_auth(&name) => ret,
+            };
+            if let Err(err) = ret {
+                log::debug!("Could not finish the post-authentication steps of {name}: {err}");
             }
-            ret => ret,
+        });
+
+        if !job.join(POST_AUTHENTICATION_TIMEOUT).await {
+            log::debug!("The post-authentication steps of {domain} are still running");
+            guard.disarm();
         }
     }
 
@@ -1192,19 +1174,8 @@ impl Client {
             return Ok(itm);
         }
 
-        let err = match self
-            .cluster()
-            .authenticate_with_refresh_token(domain, &token.refresh_token)
-            .await
-        {
-            Ok(ret) => {
-                return self
-                    .inner
-                    .db
-                    .renew_session_token(domain, &token.refresh_token, ret)?
-                    .filter(|itm| has_valid_refresh_token(Some(itm)))
-                    .ok_or(Error::AuthenticationRequired);
-            }
+        let err = match self.get_new_session(domain, &token.refresh_token).await {
+            Ok(ret) => return self.renew_session(domain, &token.refresh_token, ret),
             Err(err) => err,
         };
 
@@ -1236,7 +1207,86 @@ impl Client {
         Err(Error::AuthenticationRequired)
     }
 
-    fn get_valid_session(
+    async fn get_new_session(
+        &self,
+        domain: &str,
+        refresh_token: &str,
+    ) -> Result<authv1::SessionToken> {
+        if let Some(authenticator_ref) = self.get_main_authenticator(domain, refresh_token).await? {
+            match self
+                .do_authenticate_with_authenticator(domain, authenticator_ref, None, refresh_token)
+                .await
+            {
+                Err(err) if err.code() != Some(Code::AlreadyExists) => {
+                    log::warn!(
+                        "Could not authenticate with the main Authenticator of {domain}: {err}"
+                    );
+                }
+                ret => return ret,
+            }
+        }
+
+        self.cluster()
+            .authenticate_with_refresh_token(domain, refresh_token)
+            .await
+    }
+
+    pub(crate) fn renew_session(
+        &self,
+        domain: &str,
+        refresh_token: &str,
+        token: authv1::SessionToken,
+    ) -> Result<configv1::state::Domain> {
+        self.inner
+            .db
+            .renew_session_token(domain, refresh_token, token)?
+            .filter(|itm| has_valid_refresh_token(Some(itm)))
+            .ok_or(Error::AuthenticationRequired)
+    }
+
+    pub(crate) async fn get_credential(
+        &self,
+        domain: &str,
+    ) -> Result<(OwnedMutexGuard<()>, authv1::SessionToken)> {
+        self.check_closed()?;
+
+        let ret = match self.get_session(domain, false, None).await {
+            Err(Error::AuthenticationRequired) => Err(Error::AuthenticationRequired),
+            Err(err) if err.code() == Some(Code::NotFound) => Err(err),
+            ret => {
+                if let Err(err) = ret {
+                    log::debug!("Could not renew the session of {domain}: {err}");
+                }
+                self.lock_credential(domain).await
+            }
+        };
+
+        ret.map_err(|err| match err {
+            Error::AuthenticationRequired => get_unauthenticated_error(domain),
+            err => err,
+        })
+    }
+
+    pub(crate) async fn lock_credential(
+        &self,
+        domain: &str,
+    ) -> Result<(OwnedMutexGuard<()>, authv1::SessionToken)> {
+        let guard = self.get_cred_lock(domain)?.lock_owned().await;
+
+        Ok((guard, self.get_valid_session(domain)?.1))
+    }
+
+    pub(crate) async fn lock_session(
+        &self,
+        domain: &str,
+    ) -> Result<((OwnedMutexGuard<()>, File), authv1::SessionToken)> {
+        let guard = self.get_cred_lock(domain)?.lock_owned().await;
+        let renewal_lock = self.inner.db.lock_renewal(domain).await?;
+
+        Ok(((guard, renewal_lock), self.get_valid_session(domain)?.1))
+    }
+
+    pub(crate) fn get_valid_session(
         &self,
         domain: &str,
     ) -> Result<(configv1::state::Domain, authv1::SessionToken)> {
@@ -1406,7 +1456,7 @@ impl Client {
         });
     }
 
-    fn reconcile(&self) {
+    pub(crate) fn reconcile(&self) {
         let deletions = self.lock().deletions;
 
         let stored = match self.inner.db.list() {

@@ -1,12 +1,14 @@
 import PageHeader from "@/components/PageHeader";
+import { AUTHENTICATOR_API_MINOR_VERSION } from "@/features/daemon/actions";
 import { useAppSelector } from "@/utils/hooks";
 import { SegmentedControl } from "@mantine/core";
 import { useSearchParams } from "react-router-dom";
 import Clusters from "../Clusters";
 import AppSettings from "./App";
+import Authenticators from "./Authenticators";
 import Domain from "./Domain";
 
-type Section = "application" | "cluster" | "clusters";
+type Section = "application" | "cluster" | "authenticators" | "clusters";
 
 const details: Record<Section, { description: string }> = {
   application: {
@@ -16,6 +18,10 @@ const details: Record<Section, { description: string }> = {
   cluster: {
     description:
       "Connection policy for the selected Cluster. Changes apply on the next Connection.",
+  },
+  authenticators: {
+    description:
+      "Authenticators that verify your identity at the selected Cluster.",
   },
   clusters: {
     description:
@@ -29,12 +35,20 @@ const Settings = () => {
   const daemonAvailable = useAppSelector(
     (state) => state.daemon.availability === "available",
   );
+  const hasAuthenticators = useAppSelector(
+    (state) =>
+      (state.daemon.info?.apiMinorVersion ?? 0) >=
+      AUTHENTICATOR_API_MINOR_VERSION,
+  );
   const requested = searchParams.get("section");
   const section: Section =
     requested === "clusters" && daemonAvailable
       ? "clusters"
-      : requested === "cluster" && daemonAvailable && domain
-        ? "cluster"
+      : (requested === "cluster" ||
+            (requested === "authenticators" && hasAuthenticators)) &&
+          daemonAvailable &&
+          domain
+        ? requested
         : "application";
 
   const setSection = (value: string) => {
@@ -59,6 +73,15 @@ const Settings = () => {
             value: "cluster",
             disabled: !daemonAvailable || !domain,
           },
+          ...(hasAuthenticators
+            ? [
+                {
+                  label: "Authenticators",
+                  value: "authenticators",
+                  disabled: !daemonAvailable || !domain,
+                },
+              ]
+            : []),
           { label: "Clusters", value: "clusters", disabled: !daemonAvailable },
         ]}
       />
@@ -67,6 +90,11 @@ const Settings = () => {
       {section === "cluster" && (
         <div className="max-w-3xl">
           <Domain />
+        </div>
+      )}
+      {section === "authenticators" && domain && (
+        <div className="max-w-3xl">
+          <Authenticators key={domain} domain={domain} />
         </div>
       )}
       {section === "clusters" && (

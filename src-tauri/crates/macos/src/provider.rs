@@ -20,11 +20,11 @@ use octelium_client::auth::Callback;
 use octelium_client::cluster::get_channel_factory;
 use octelium_client::connector::TunnelConnector;
 use octelium_client::db::Db;
+use octelium_client::device::HostDevice;
 use octelium_client::error::{Error, Result};
 use octelium_client::liboctelium::{get_library_path, LibOctelium, Library, Platform};
 use octelium_client::network::run_network_monitor;
-use octelium_client::secret::{get_installation_id, get_state_key};
-use octelium_client::session::DeviceInfo;
+use octelium_client::secret::get_state_key;
 use octelium_client::spec::TunnelSpec;
 use octelium_client::tunnel::{PacketHandler, TunnelHost};
 use octelium_client::vpn::{
@@ -39,7 +39,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::config::Config;
 use crate::settings::get_network_settings;
-use crate::{app, get_error_message, notify};
+use crate::{get_error_message, notify};
 
 extern "C" {
     fn NSExtensionMain(argc: c_int, argv: *const *const c_char) -> c_int;
@@ -388,14 +388,6 @@ fn new_client(host: Arc<dyn TunnelHost>) -> std::result::Result<Client, VpnError
     let store = cfg.get_secret_store();
 
     let key = get_state_key(&store).map_err(get_state_err)?;
-    let installation_id = get_installation_id(&store)
-        .map_err(get_state_err)?
-        .ok_or_else(|| {
-            VpnError::new(
-                VpnErrorCode::StateUnavailable,
-                "The installation ID of this Mac does not exist. Open Octelium in order to set it up",
-            )
-        })?;
 
     let lib_path = std::env::current_exe()
         .ok()
@@ -411,10 +403,7 @@ fn new_client(host: Arc<dyn TunnelHost>) -> std::result::Result<Client, VpnError
 
     Client::new(ClientOpts {
         db: Db::open(&state_dir, &key).map_err(get_state_err)?,
-        device: DeviceInfo {
-            installation_id,
-            name: app::get_device_name(),
-        },
+        device: Arc::new(HostDevice::new(None)),
         channels: get_channel_factory(format!(
             "octelium-desktop-tunnel/{}",
             option_env!("OCTELIUM_DESKTOP_VERSION").unwrap_or(env!("CARGO_PKG_VERSION"))

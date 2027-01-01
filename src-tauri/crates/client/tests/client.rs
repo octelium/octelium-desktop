@@ -7,7 +7,8 @@ use std::time::{Duration, SystemTime};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use common::*;
-use octelium_client::api::authv1::{ClientLoginRequest, ClientLoginResponse};
+use octelium_client::api::authv1::authenticator::status::Type as AuthenticatorType;
+use octelium_client::api::authv1::{ClientLoginRequest, ClientLoginResponse, DeviceProbe};
 use octelium_client::api::daemonv1::authenticate_request::{
     Assertion, AuthenticationToken, Browser, Type as AuthenticateType,
 };
@@ -19,14 +20,21 @@ use octelium_client::api::daemonv1::connection_status::State as ConnState;
 use octelium_client::api::daemonv1::error::Code as ErrorCode;
 use octelium_client::api::daemonv1::operation::State as OperationState;
 use octelium_client::api::daemonv1::{
-    action, AuthenticateRequest, ConnectionOptions, DomainSettings, DomainState, Operation,
+    action, authenticate_with_authenticator_request, register_authenticator_begin_response,
+    register_authenticator_finish_request, AuthenticateRequest,
+    AuthenticateWithAuthenticatorRequest, ConnectionOptions, CreateAuthenticatorRequest,
+    DeleteAuthenticatorRequest, DomainSettings, DomainState, Operation,
+    RegisterAuthenticatorBeginRequest, RegisterAuthenticatorFinishRequest,
+    UpdateAuthenticatorRequest,
 };
+use octelium_client::api::metav1::ObjectReference;
 use octelium_client::api::userv1::connect_request::initialize;
 use octelium_client::api::userv1::connect_response::{AddGateway, Event, UpdateDns};
 use octelium_client::api::userv1::{Dns, Gateway};
 use octelium_client::auth::Callback;
 use octelium_client::connector::{Connector, TunnelConnector};
 use octelium_client::db::Db;
+use octelium_client::device::DeviceInfo;
 use octelium_client::error::Result;
 use octelium_client::network::NetworkState;
 use octelium_client::spec::TunnelSpec;
@@ -45,6 +53,7 @@ use tonic::Code;
 struct Env {
     cluster: Cluster,
     tunnels: Arc<FakeTunnels>,
+    device: Arc<FakeDevice>,
     dir: TempDir,
 }
 
@@ -57,6 +66,7 @@ impl Env {
         Self {
             cluster: Cluster::new().await,
             tunnels,
+            device: Arc::new(FakeDevice::default()),
             dir: tempfile::tempdir().unwrap(),
         }
     }
@@ -64,7 +74,7 @@ impl Env {
     fn get_opts(&self) -> ClientOpts {
         ClientOpts {
             db: Db::open(self.dir.path(), &[1; 32]).unwrap(),
-            device: get_device(),
+            device: self.device.clone(),
             channels: self.cluster.channels(),
             callback: Callback::App,
             connector: self.connector(None),
@@ -91,6 +101,13 @@ impl Env {
         let op = c.authenticate(get_token_request()).await.unwrap();
         assert_eq!(wait_op(&c, &op).await.state(), OperationState::Succeeded);
         c
+    }
+}
+
+fn get_probe() -> DeviceProbe {
+    DeviceProbe {
+        probe_id: "probe".to_string(),
+        ..Default::default()
     }
 }
 
@@ -187,7 +204,17 @@ async fn test_authenticate_with_token() {
 
     let st = env.cluster.state.lock().unwrap();
     assert_eq!(st.devices.len(), 1);
-    assert_eq!(st.devices[0].hostname, "device");
+    assert_eq!(
+        st.devices[0],
+        DeviceInfo {
+            id: "a".repeat(64),
+            serial_number: "serial-number".to_string(),
+            hostname: "device".to_string(),
+            mac_addresses: vec!["02:00:00:00:00:01".to_string()],
+        }
+        .to_pb()
+    );
+    assert!(st.probe_results.is_empty());
 }
 
 #[tokio::test]
@@ -219,10 +246,427 @@ async fn test_authenticate_with_assertion() {
 #[tokio::test]
 async fn test_authenticate_legacy_device_registration() {
     let env = Env::new().await;
-    env.cluster.state.lock().unwrap().needs_legacy_register = true;
+    {
+        let mut st = env.cluster.state.lock().unwrap();
+        st.needs_legacy_register = true;
+        st.probes = vec![get_probe()];
+    }
 
     env.authenticated_client().await;
-    assert_eq!(env.cluster.state.lock().unwrap().devices.len(), 1);
+    let st = env.cluster.state.lock().unwrap();
+    assert_eq!(st.devices.len(), 1);
+    assert!(st.probe_results.is_empty());
+}
+
+#[tokio::test]
+async fn test_device_registration() {
+    for (code, devices, probes) in [
+        (None, 1, 1),
+        (Some(Code::AlreadyExists), 1, 1),
+        (Some(Code::Unavailable), 2, 1),
+        (Some(Code::PermissionDenied), 1, 0),
+    ] {
+        let env = Env::new().await;
+        {
+            let mut st = env.cluster.state.lock().unwrap();
+            st.device_errs = code.into_iter().collect();
+            st.probes = vec![get_probe()];
+        }
+
+        env.authenticated_client().await;
+        let st = env.cluster.state.lock().unwrap();
+        assert_eq!(st.devices.len(), devices, "{code:?}");
+        assert_eq!(st.probe_results.len(), probes, "{code:?}");
+        for itm in &st.probe_results {
+            assert_eq!(itm.attempt_uid, "attempt");
+            assert_eq!(itm.results.len(), 1);
+            assert_eq!(itm.results[0].probe_id, "probe");
+        }
+    }
+}
+
+#[tokio::test]
+async fn test_skipped_device_registration() {
+    let run = |is_workload: bool, is_workload_host: bool, needs_info_err: bool| async move {
+        let env = Env::new().await;
+        {
+            let mut st = env.cluster.state.lock().unwrap();
+            st.is_workload = is_workload;
+            st.add_authenticator("tpm", AuthenticatorType::Tpm, true);
+            st.main_authenticator = Some("tpm-uid".to_string());
+        }
+        env.device
+            .is_workload_host
+            .store(is_workload_host, Ordering::SeqCst);
+        env.device
+            .needs_info_err
+            .store(needs_info_err, Ordering::SeqCst);
+
+        env.authenticated_client().await;
+        let st = env.cluster.state.lock().unwrap();
+        (st.devices.len(), st.authenticator_authentications.len())
+    };
+
+    assert_eq!(run(false, false, false).await, (1, 1));
+    assert_eq!(run(true, false, false).await, (0, 0));
+    assert_eq!(run(false, true, false).await, (0, 0));
+    assert_eq!(run(false, false, true).await, (0, 1));
+}
+
+#[tokio::test]
+async fn test_logout_during_probes() {
+    let env = Env::new().await;
+    env.cluster.state.lock().unwrap().probes = vec![get_probe()];
+    *env.device.probe_gate.lock().unwrap() = Some(Arc::new(Semaphore::new(0)));
+    let c = env.client();
+
+    let op = c.authenticate(get_token_request()).await.unwrap();
+    wait_for(|| (env.cluster.state.lock().unwrap().devices.len() == 1).then_some(())).await;
+    c.get_api_credential(DOMAIN, false).await.unwrap();
+
+    let ret = c.logout(DOMAIN).unwrap();
+    assert_eq!(wait_op(&c, &ret).await.state(), OperationState::Succeeded);
+    assert_eq!(
+        c.get_operation(&op.id).unwrap().state(),
+        OperationState::Canceled
+    );
+    assert_eq!(auth_state(&c), AuthState::LoggedOut);
+    assert!(env.cluster.state.lock().unwrap().probe_results.is_empty());
+}
+
+#[tokio::test]
+async fn test_authenticate_with_main_authenticator() {
+    let env = Env::new().await;
+    {
+        let mut st = env.cluster.state.lock().unwrap();
+        st.probes = vec![get_probe()];
+        st.add_authenticator("tpm", AuthenticatorType::Tpm, true);
+        st.main_authenticator = Some("tpm-uid".to_string());
+    }
+
+    let c = env.authenticated_client().await;
+    {
+        let st = env.cluster.state.lock().unwrap();
+        assert_eq!(st.authenticator_authentications, ["tpm-uid"]);
+        assert_eq!(st.probe_results.len(), 2);
+        assert_eq!(st.session, 2);
+    }
+    let token = env.db().get_session_token(DOMAIN).unwrap().unwrap();
+    assert_eq!(token.refresh_token, "refresh-2");
+
+    let ret = c.get_api_credential(DOMAIN, true).await.unwrap();
+    assert_eq!(ret.access_token, "access-3");
+    {
+        let st = env.cluster.state.lock().unwrap();
+        assert_eq!(st.authenticator_authentications.len(), 2);
+        assert_eq!(st.refreshes, 0);
+    }
+
+    env.device.needs_tpm_err.store(true, Ordering::SeqCst);
+    let ret = c.get_api_credential(DOMAIN, true).await.unwrap();
+    assert_eq!(ret.access_token, "access-4");
+    assert_eq!(env.cluster.state.lock().unwrap().refreshes, 1);
+
+    env.device.needs_tpm_err.store(false, Ordering::SeqCst);
+    env.cluster.state.lock().unwrap().authenticator_err = Some(Code::AlreadyExists);
+    let ret = c.get_api_credential(DOMAIN, true).await.unwrap();
+    assert_eq!(ret.access_token, "access-4");
+
+    {
+        let mut st = env.cluster.state.lock().unwrap();
+        st.authenticator_err = None;
+        st.add_authenticator("fido", AuthenticatorType::Fido, true);
+        st.main_authenticator = Some("fido-uid".to_string());
+    }
+    let ret = c.get_api_credential(DOMAIN, true).await.unwrap();
+    assert_eq!(ret.access_token, "access-5");
+    let st = env.cluster.state.lock().unwrap();
+    assert_eq!(st.authenticator_authentications.len(), 2);
+    assert_eq!(st.refreshes, 2);
+}
+
+#[tokio::test]
+async fn test_failed_main_authenticator() {
+    let env = Env::new().await;
+    {
+        let mut st = env.cluster.state.lock().unwrap();
+        st.probes = vec![get_probe()];
+        st.add_authenticator("tpm", AuthenticatorType::Tpm, true);
+        st.main_authenticator = Some("tpm-uid".to_string());
+    }
+    env.device.needs_tpm_err.store(true, Ordering::SeqCst);
+
+    let c = env.authenticated_client().await;
+    assert_eq!(auth_state(&c), AuthState::Authenticated);
+    let st = env.cluster.state.lock().unwrap();
+    assert!(st.authenticator_authentications.is_empty());
+    assert_eq!(st.probe_results.len(), 1);
+}
+
+#[tokio::test]
+async fn test_totp_authenticator() {
+    let env = Env::new().await;
+    let c = env.authenticated_client().await;
+    let get_ref = |name: &str| {
+        Some(ObjectReference {
+            name: name.to_string(),
+            ..Default::default()
+        })
+    };
+
+    let ret = c.list_authenticator(DOMAIN).await.unwrap();
+    assert!(ret.items.is_empty());
+    assert_eq!(ret.main_authenticator_ref, None);
+    assert_eq!(ret.supported_types, [AuthenticatorType::Totp as i32]);
+
+    let itm = c
+        .create_authenticator(CreateAuthenticatorRequest {
+            domain: DOMAIN.to_string(),
+            r#type: AuthenticatorType::Totp as i32,
+            display_name: "Phone".to_string(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(itm.spec.unwrap().display_name, "Phone");
+    assert!(!itm.status.unwrap().is_registered);
+
+    let authenticate = |code: Option<&str>| AuthenticateWithAuthenticatorRequest {
+        domain: DOMAIN.to_string(),
+        authenticator_ref: get_ref("authn-0"),
+        r#type: code.map(|itm| {
+            authenticate_with_authenticator_request::Type::Totp(
+                authenticate_with_authenticator_request::Totp {
+                    code: itm.to_string(),
+                },
+            )
+        }),
+    };
+    assert_eq!(
+        c.authenticate_with_authenticator(authenticate(Some(TOTP_CODE)))
+            .await
+            .unwrap_err()
+            .code(),
+        Some(Code::FailedPrecondition)
+    );
+
+    let ret = c
+        .register_authenticator_begin(RegisterAuthenticatorBeginRequest {
+            domain: DOMAIN.to_string(),
+            authenticator_ref: get_ref("authn-0"),
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        ret.r#type,
+        Some(register_authenticator_begin_response::Type::Totp(
+            register_authenticator_begin_response::Totp {
+                url: TOTP_URL.to_string(),
+            }
+        ))
+    );
+
+    for (code, expected) in [
+        ("", Some(Code::InvalidArgument)),
+        ("000000", Some(Code::PermissionDenied)),
+        (TOTP_CODE, None),
+    ] {
+        let ret = c
+            .register_authenticator_finish(RegisterAuthenticatorFinishRequest {
+                domain: DOMAIN.to_string(),
+                authenticator_ref: get_ref("authn-0"),
+                r#type: Some(register_authenticator_finish_request::Type::Totp(
+                    register_authenticator_finish_request::Totp {
+                        code: code.to_string(),
+                    },
+                )),
+            })
+            .await;
+        match ret {
+            Ok(itm) => {
+                assert_eq!(expected, None);
+                assert!(itm.status.unwrap().is_registered);
+            }
+            Err(err) => assert_eq!(err.code(), expected),
+        }
+    }
+
+    for (code, expected) in [
+        (None, Code::InvalidArgument),
+        (Some("000000"), Code::PermissionDenied),
+    ] {
+        assert_eq!(
+            c.authenticate_with_authenticator(authenticate(code))
+                .await
+                .unwrap_err()
+                .code(),
+            Some(expected)
+        );
+    }
+    c.authenticate_with_authenticator(authenticate(Some(TOTP_CODE)))
+        .await
+        .unwrap();
+    assert_eq!(
+        env.cluster
+            .state
+            .lock()
+            .unwrap()
+            .authenticator_authentications,
+        ["authn-0-uid"]
+    );
+    let ret = c.get_api_credential(DOMAIN, false).await.unwrap();
+    assert_eq!(ret.access_token, "access-2");
+
+    let itm = c
+        .update_authenticator(UpdateAuthenticatorRequest {
+            domain: DOMAIN.to_string(),
+            authenticator_ref: get_ref("authn-0"),
+            display_name: "Tablet".to_string(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(itm.spec.unwrap().display_name, "Tablet");
+    assert!(itm.status.unwrap().is_registered);
+
+    let delete = |name: &str| DeleteAuthenticatorRequest {
+        domain: DOMAIN.to_string(),
+        authenticator_ref: get_ref(name),
+    };
+    c.delete_authenticator(delete("authn-0")).await.unwrap();
+    for (name, code) in [("authn-0", Code::NotFound), ("", Code::InvalidArgument)] {
+        assert_eq!(
+            c.delete_authenticator(delete(name))
+                .await
+                .unwrap_err()
+                .code(),
+            Some(code)
+        );
+    }
+    assert!(c.list_authenticator(DOMAIN).await.unwrap().items.is_empty());
+}
+
+#[tokio::test]
+async fn test_tpm_authenticator() {
+    let env = Env::new().await;
+    let c = env.authenticated_client().await;
+    let create = |typ: AuthenticatorType| CreateAuthenticatorRequest {
+        domain: DOMAIN.to_string(),
+        r#type: typ as i32,
+        display_name: String::new(),
+    };
+
+    for itm in [
+        AuthenticatorType::Unknown,
+        AuthenticatorType::Fido,
+        AuthenticatorType::Tpm,
+    ] {
+        assert_eq!(
+            c.create_authenticator(create(itm))
+                .await
+                .unwrap_err()
+                .code(),
+            Some(Code::FailedPrecondition)
+        );
+    }
+
+    env.device.has_tpm.store(true, Ordering::SeqCst);
+    let itm = c
+        .create_authenticator(create(AuthenticatorType::Tpm))
+        .await
+        .unwrap();
+    let authenticator_ref = Some(ObjectReference {
+        uid: itm.metadata.unwrap().uid,
+        ..Default::default()
+    });
+
+    let begin = || RegisterAuthenticatorBeginRequest {
+        domain: DOMAIN.to_string(),
+        authenticator_ref: authenticator_ref.clone(),
+    };
+    env.device.needs_tpm_err.store(true, Ordering::SeqCst);
+    assert_eq!(
+        c.register_authenticator_begin(begin())
+            .await
+            .unwrap_err()
+            .code(),
+        Some(Code::FailedPrecondition)
+    );
+    env.device.needs_tpm_err.store(false, Ordering::SeqCst);
+    let ret = c.register_authenticator_begin(begin()).await.unwrap();
+    assert_eq!(ret.r#type, None);
+
+    {
+        let mut st = env.cluster.state.lock().unwrap();
+        st.add_authenticator("totp", AuthenticatorType::Totp, true);
+        st.main_authenticator = Some("authn-0-uid".to_string());
+    }
+    let ret = c.list_authenticator(DOMAIN).await.unwrap();
+    assert_eq!(ret.items.len(), 2);
+    assert!(ret.items[0].status.as_ref().unwrap().is_registered);
+    let main_authenticator_ref = ret.main_authenticator_ref.unwrap();
+    assert_eq!(main_authenticator_ref.uid, "authn-0-uid");
+    assert_eq!(main_authenticator_ref.kind, "Authenticator");
+    assert_eq!(
+        ret.supported_types,
+        [
+            AuthenticatorType::Totp as i32,
+            AuthenticatorType::Tpm as i32
+        ]
+    );
+
+    c.authenticate_with_authenticator(AuthenticateWithAuthenticatorRequest {
+        domain: DOMAIN.to_string(),
+        authenticator_ref,
+        r#type: None,
+    })
+    .await
+    .unwrap();
+    let token = env.db().get_session_token(DOMAIN).unwrap().unwrap();
+    assert_eq!(token.refresh_token, "refresh-2");
+}
+
+#[tokio::test]
+async fn test_authenticators_unauthenticated() {
+    let env = Env::new().await;
+    let c = env.client();
+    assert_eq!(
+        c.list_authenticator(DOMAIN).await.unwrap_err().code(),
+        Some(Code::NotFound)
+    );
+    assert_eq!(
+        c.list_authenticator("invalid domain")
+            .await
+            .unwrap_err()
+            .code(),
+        Some(Code::InvalidArgument)
+    );
+
+    let c = env.authenticated_client().await;
+    {
+        let mut st = env.cluster.state.lock().unwrap();
+        st.expires_in = 1;
+        st.add_authenticator("totp", AuthenticatorType::Totp, true);
+    }
+    c.get_api_credential(DOMAIN, true).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+
+    env.cluster.state.lock().unwrap().refresh_err = Some(Code::PermissionDenied);
+    assert!(c.get_api_credential(DOMAIN, true).await.is_err());
+    assert_eq!(c.list_authenticator(DOMAIN).await.unwrap().items.len(), 1);
+
+    env.cluster.state.lock().unwrap().is_revoked = true;
+    assert_eq!(
+        c.list_authenticator(DOMAIN).await.unwrap_err().code(),
+        Some(Code::Unauthenticated)
+    );
+    assert_eq!(auth_state(&c), AuthState::LoggedOut);
+
+    let op = c.logout(DOMAIN).unwrap();
+    wait_op(&c, &op).await;
+    c.close().await;
+    assert_eq!(
+        c.list_authenticator(DOMAIN).await.unwrap_err().code(),
+        Some(Code::Unavailable)
+    );
 }
 
 #[tokio::test]
@@ -760,7 +1204,7 @@ async fn test_drop() {
     let dir = tempfile::tempdir().unwrap();
     let c = Client::new(ClientOpts {
         db: Db::open(dir.path(), &[1; 32]).unwrap(),
-        device: get_device(),
+        device: Arc::new(FakeDevice::default()),
         channels: Arc::new(|_| unreachable!()),
         callback: Callback::App,
         connector: Arc::new(TunnelConnector {

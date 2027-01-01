@@ -218,7 +218,7 @@ fn get_device_name(domain: &str) -> Option<String> {
         return None;
     }
 
-    let id = crate::session::get_device_id(domain);
+    let id = crate::session::get_digest(domain.as_bytes());
     Some(format!("octelium-{}", &id[..6]))
 }
 

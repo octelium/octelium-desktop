@@ -31,6 +31,7 @@ rm -rf "${OUT_DIR}/apis" "${OUT_DIR}/google"
 
 for f in "${OUT_DIR}"/client/daemonv1/*.ts; do
   sed -i \
+    -e 's|"\.\./\.\./main/authv1/authv1"|"@octelium/apis/main/authv1"|g' \
     -e 's|"\.\./\.\./main/metav1/metav1"|"@octelium/apis/main/metav1"|g' \
     -e 's|"\.\./\.\./\.\./\.\./google/protobuf/timestamp"|"@octelium/apis/google/protobuf/timestamp"|g' \
     "${f}"

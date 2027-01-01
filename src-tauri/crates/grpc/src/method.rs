@@ -17,6 +17,13 @@ pub const DAEMON_FRONTEND_METHODS: &[&str] = &[
     "/octelium.api.client.daemon.v1.MainService/CancelOperation",
     "/octelium.api.client.daemon.v1.MainService/UpdateDomainSettings",
     "/octelium.api.client.daemon.v1.MainService/DeleteDomain",
+    "/octelium.api.client.daemon.v1.MainService/ListAuthenticator",
+    "/octelium.api.client.daemon.v1.MainService/CreateAuthenticator",
+    "/octelium.api.client.daemon.v1.MainService/UpdateAuthenticator",
+    "/octelium.api.client.daemon.v1.MainService/DeleteAuthenticator",
+    "/octelium.api.client.daemon.v1.MainService/RegisterAuthenticatorBegin",
+    "/octelium.api.client.daemon.v1.MainService/RegisterAuthenticatorFinish",
+    "/octelium.api.client.daemon.v1.MainService/AuthenticateWithAuthenticator",
 ];
 
 pub const CLUSTER_FRONTEND_METHODS: &[&str] = &[
@@ -116,6 +123,16 @@ mod tests {
         assert!(validate_frontend_method(
             "/octelium.api.client.daemon.v1.MainService/GetAPICredential",
             DAEMON_FRONTEND_METHODS,
+        )
+        .is_err());
+        assert!(validate_frontend_method(
+            "/octelium.api.client.daemon.v1.MainService/ListAuthenticator",
+            DAEMON_FRONTEND_METHODS,
+        )
+        .is_ok());
+        assert!(validate_frontend_method(
+            "/octelium.api.main.auth.v1.MainService/ListAuthenticator",
+            CLUSTER_FRONTEND_METHODS,
         )
         .is_err());
         assert!(validate_frontend_method(

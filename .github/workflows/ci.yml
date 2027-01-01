@@ -45,7 +45,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev \
-            libayatana-appindicator3-dev librsvg2-dev
+            libayatana-appindicator3-dev librsvg2-dev swtpm
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
@@ -56,6 +56,20 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
         working-directory: src-tauri
       - run: cargo test --workspace
+        working-directory: src-tauri
+      - name: Test the TPM with swtpm
+        if: runner.os == 'Linux'
+        run: cargo test --package octelium-client --lib device::tpm -- --ignored
+        working-directory: src-tauri
+      - name: Test the Device probes as root
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          set -euo pipefail
+          target="$(rustc -vV | sed -n 's/^host: //p')"
+          cargo test --package octelium-client --lib \
+            --config "target.$target.runner = ['sudo']" \
+            device::
         working-directory: src-tauri
       - name: Test the ${{ matrix.other_engine }} engine
         if: matrix.other_engine
@@ -208,7 +222,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
-          toolchain: 1.89.0
+          toolchain: 1.95.0
       - name: Install the Linux dependencies
         run: |
           sudo apt-get update

@@ -9,6 +9,7 @@ use tauri_plugin_notification::NotificationExt;
 use url::Url;
 
 const UNARY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+const AUTHENTICATOR_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 
 use crate::backend::ENGINE;
 use crate::state::AppState;
@@ -125,6 +126,15 @@ fn parse_color(arg: &str) -> Result<Color, CommandError> {
     ))
 }
 
+fn get_unary_timeout(method: &str) -> std::time::Duration {
+    match method.rsplit('/').next() {
+        Some("RegisterAuthenticatorBegin" | "AuthenticateWithAuthenticator") => {
+            AUTHENTICATOR_TIMEOUT
+        }
+        _ => UNARY_TIMEOUT,
+    }
+}
+
 #[tauri::command(rename_all = "camelCase")]
 pub async fn grpc_unary(
     state: State<'_, AppState>,
@@ -136,7 +146,7 @@ pub async fn grpc_unary(
     let request = decode_request(&request)?;
 
     let ret = tokio::time::timeout(
-        UNARY_TIMEOUT,
+        get_unary_timeout(&method),
         state
             .backend
             .client
@@ -405,6 +415,19 @@ mod tests {
             "file:///etc/passwd",
         ] {
             assert!(parse_external_url(arg).is_err(), "{arg}");
+        }
+    }
+
+    #[test]
+    fn test_get_unary_timeout() {
+        let service = "/octelium.api.client.daemon.v1.MainService";
+        for (method, timeout) in [
+            ("GetStatus", UNARY_TIMEOUT),
+            ("RegisterAuthenticatorFinish", UNARY_TIMEOUT),
+            ("RegisterAuthenticatorBegin", AUTHENTICATOR_TIMEOUT),
+            ("AuthenticateWithAuthenticator", AUTHENTICATOR_TIMEOUT),
+        ] {
+            assert_eq!(get_unary_timeout(&format!("{service}/{method}")), timeout);
         }
     }
 

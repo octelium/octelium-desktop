@@ -8,18 +8,18 @@ use octelium_client::auth::Callback;
 use octelium_client::cluster::ChannelFactory;
 use octelium_client::connector::TunnelConnector;
 use octelium_client::db::Db;
+use octelium_client::device::HostDevice;
 use octelium_client::error::{Error, Result};
 use octelium_client::network::run_network_monitor;
-use octelium_client::secret::{get_or_create_installation_id, get_or_create_state_key};
+use octelium_client::secret::get_or_create_state_key;
 use octelium_client::service::ClientProvider;
-use octelium_client::session::DeviceInfo;
 use octelium_client::tunnel::TunnelFactory;
 use octelium_client::{Client, ClientOpts};
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 use tonic::{async_trait, Code, Extensions, Status};
 
-use crate::platform::{create_private_dir, get_hostname, new_secret_store, User};
+use crate::platform::{create_private_dir, new_secret_store, User};
 use crate::Opts;
 
 const LOGIN_SESSION_TIMEOUT: Duration = Duration::from_secs(10);
@@ -141,10 +141,7 @@ impl Owner {
 
         let ret = Client::new(ClientOpts {
             db: Db::open(&dir, &get_or_create_state_key(&store, &dir)?)?,
-            device: DeviceInfo {
-                installation_id: get_or_create_installation_id(&store)?,
-                name: get_hostname(),
-            },
+            device: Arc::new(HostDevice::new(Some(id.to_string()))),
             channels: self.inner.channels.clone(),
             callback: Callback::Loopback,
             connector: Arc::new(TunnelConnector {

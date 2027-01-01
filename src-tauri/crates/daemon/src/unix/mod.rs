@@ -34,10 +34,3 @@ pub fn create_private_dir(path: &Path) -> io::Result<()> {
 pub fn new_secret_store(dir: &Path) -> impl SecretStore {
     FileSecretStore::new(dir)
 }
-
-pub fn get_hostname() -> String {
-    nix::unistd::gethostname()
-        .ok()
-        .and_then(|itm| itm.into_string().ok())
-        .unwrap_or_default()
-}

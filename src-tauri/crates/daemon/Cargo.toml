@@ -36,10 +36,7 @@ tonic = { version = "0.14", default-features = false, features = [
 ] }
 
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.31", default-features = false, features = [
-  "hostname",
-  "user",
-] }
+nix = { version = "0.31", default-features = false, features = ["user"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-service = "0.8"
@@ -49,7 +46,6 @@ windows-sys = { version = "0.61", features = [
   "Win32_Security_Authorization",
   "Win32_Storage_FileSystem",
   "Win32_System_Pipes",
-  "Win32_System_SystemInformation",
   "Win32_System_SystemServices",
   "Win32_System_Threading",
 ] }

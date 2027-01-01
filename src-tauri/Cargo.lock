@@ -3105,12 +3105,14 @@ dependencies = [
  "libc",
  "libloading 0.9.1",
  "log",
+ "nix",
  "octelium-grpc",
  "prost",
  "prost-types",
  "ring",
  "security-framework-sys",
  "serde",
+ "serde_json",
  "tempfile",
  "tokio",
  "tokio-stream",
@@ -3118,6 +3120,7 @@ dependencies = [
  "tonic",
  "tonic-prost",
  "tower",
+ "tpm2-protocol",
  "url",
  "uuid",
  "windows-sys 0.61.2",
@@ -5348,6 +5351,15 @@ name = "tower-service"
 version = "0.3.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8df9b6e13f2d32c91b9bd719c00d1958837bc7dec474d94952798cc8e69eeec3"
+
+[[package]]
+name = "tpm2-protocol"
+version = "1.10.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c3f31033077714ef151ca255929124e6ebf068aed13d069a56ab7f30e10a28d9"
+dependencies = [
+ "zeroize",
+]
 
 [[package]]
 name = "tracing"

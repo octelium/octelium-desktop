@@ -28,6 +28,8 @@ import { UnknownFieldHandler } from "@protobuf-ts/runtime";
 import type { PartialMessage } from "@protobuf-ts/runtime";
 import { reflectionMergePartial } from "@protobuf-ts/runtime";
 import { MessageType } from "@protobuf-ts/runtime";
+import { Authenticator_Status_Type } from "@octelium/apis/main/authv1";
+import { Authenticator } from "@octelium/apis/main/authv1";
 import { ObjectReference } from "@octelium/apis/main/metav1";
 import { DualStackNetwork } from "@octelium/apis/main/metav1";
 import { Timestamp } from "@octelium/apis/google/protobuf/timestamp";
@@ -1132,6 +1134,233 @@ export enum ConnectionOptions_ImplementationMode {
      * @generated from protobuf enum value: GVISOR = 3;
      */
     GVISOR = 3
+}
+/**
+ * @generated from protobuf message octelium.api.client.daemon.v1.ListAuthenticatorRequest
+ */
+export interface ListAuthenticatorRequest {
+    /**
+     * Domain is the Cluster domain.
+     *
+     * @generated from protobuf field: string domain = 1
+     */
+    domain: string;
+}
+/**
+ * @generated from protobuf message octelium.api.client.daemon.v1.ListAuthenticatorResponse
+ */
+export interface ListAuthenticatorResponse {
+    /**
+     * @generated from protobuf field: repeated octelium.api.main.auth.v1.Authenticator items = 1
+     */
+    items: Authenticator[];
+    /**
+     * MainAuthenticatorRef is the Authenticator that is used by the daemon in
+     * order to renew the credentials of the current Session if any.
+     *
+     * @generated from protobuf field: octelium.api.main.meta.v1.ObjectReference mainAuthenticatorRef = 2
+     */
+    mainAuthenticatorRef?: ObjectReference;
+    /**
+     * SupportedTypes is the Authenticator types that can be registered and used
+     * by this daemon on this host.
+     *
+     * @generated from protobuf field: repeated octelium.api.main.auth.v1.Authenticator.Status.Type supportedTypes = 3
+     */
+    supportedTypes: Authenticator_Status_Type[];
+}
+/**
+ * @generated from protobuf message octelium.api.client.daemon.v1.CreateAuthenticatorRequest
+ */
+export interface CreateAuthenticatorRequest {
+    /**
+     * Domain is the Cluster domain.
+     *
+     * @generated from protobuf field: string domain = 1
+     */
+    domain: string;
+    /**
+     * Type is the type of the Authenticator. It must be one of the supportedTypes
+     * of ListAuthenticatorResponse.
+     *
+     * @generated from protobuf field: octelium.api.main.auth.v1.Authenticator.Status.Type type = 2
+     */
+    type: Authenticator_Status_Type;
+    /**
+     * @generated from protobuf field: string displayName = 3
+     */
+    displayName: string;
+}
+/**
+ * @generated from protobuf message octelium.api.client.daemon.v1.UpdateAuthenticatorRequest
+ */
+export interface UpdateAuthenticatorRequest {
+    /**
+     * Domain is the Cluster domain.
+     *
+     * @generated from protobuf field: string domain = 1
+     */
+    domain: string;
+    /**
+     * @generated from protobuf field: octelium.api.main.meta.v1.ObjectReference authenticatorRef = 2
+     */
+    authenticatorRef?: ObjectReference;
+    /**
+     * @generated from protobuf field: string displayName = 3
+     */
+    displayName: string;
+}
+/**
+ * @generated from protobuf message octelium.api.client.daemon.v1.DeleteAuthenticatorRequest
+ */
+export interface DeleteAuthenticatorRequest {
+    /**
+     * Domain is the Cluster domain.
+     *
+     * @generated from protobuf field: string domain = 1
+     */
+    domain: string;
+    /**
+     * @generated from protobuf field: octelium.api.main.meta.v1.ObjectReference authenticatorRef = 2
+     */
+    authenticatorRef?: ObjectReference;
+}
+/**
+ * @generated from protobuf message octelium.api.client.daemon.v1.DeleteAuthenticatorResponse
+ */
+export interface DeleteAuthenticatorResponse {
+}
+/**
+ * @generated from protobuf message octelium.api.client.daemon.v1.RegisterAuthenticatorBeginRequest
+ */
+export interface RegisterAuthenticatorBeginRequest {
+    /**
+     * Domain is the Cluster domain.
+     *
+     * @generated from protobuf field: string domain = 1
+     */
+    domain: string;
+    /**
+     * @generated from protobuf field: octelium.api.main.meta.v1.ObjectReference authenticatorRef = 2
+     */
+    authenticatorRef?: ObjectReference;
+}
+/**
+ * @generated from protobuf message octelium.api.client.daemon.v1.RegisterAuthenticatorBeginResponse
+ */
+export interface RegisterAuthenticatorBeginResponse {
+    /**
+     * Type is set whenever the registration requires the interaction of the User.
+     * Otherwise, the Authenticator is already registered.
+     *
+     * @generated from protobuf oneof: type
+     */
+    type: {
+        oneofKind: "totp";
+        /**
+         * @generated from protobuf field: octelium.api.client.daemon.v1.RegisterAuthenticatorBeginResponse.TOTP totp = 1
+         */
+        totp: RegisterAuthenticatorBeginResponse_TOTP;
+    } | {
+        oneofKind: undefined;
+    };
+}
+/**
+ * @generated from protobuf message octelium.api.client.daemon.v1.RegisterAuthenticatorBeginResponse.TOTP
+ */
+export interface RegisterAuthenticatorBeginResponse_TOTP {
+    /**
+     * URL is the otpauth URL that is supposed to be added to the authenticator
+     * application of the User. It contains the TOTP secret and it must never be
+     * persisted by the caller.
+     *
+     * @generated from protobuf field: string url = 1
+     */
+    url: string;
+}
+/**
+ * @generated from protobuf message octelium.api.client.daemon.v1.RegisterAuthenticatorFinishRequest
+ */
+export interface RegisterAuthenticatorFinishRequest {
+    /**
+     * Domain is the Cluster domain.
+     *
+     * @generated from protobuf field: string domain = 1
+     */
+    domain: string;
+    /**
+     * @generated from protobuf field: octelium.api.main.meta.v1.ObjectReference authenticatorRef = 2
+     */
+    authenticatorRef?: ObjectReference;
+    /**
+     * @generated from protobuf oneof: type
+     */
+    type: {
+        oneofKind: "totp";
+        /**
+         * @generated from protobuf field: octelium.api.client.daemon.v1.RegisterAuthenticatorFinishRequest.TOTP totp = 3
+         */
+        totp: RegisterAuthenticatorFinishRequest_TOTP;
+    } | {
+        oneofKind: undefined;
+    };
+}
+/**
+ * @generated from protobuf message octelium.api.client.daemon.v1.RegisterAuthenticatorFinishRequest.TOTP
+ */
+export interface RegisterAuthenticatorFinishRequest_TOTP {
+    /**
+     * Code is the current code of the authenticator application of the User.
+     *
+     * @generated from protobuf field: string code = 1
+     */
+    code: string;
+}
+/**
+ * @generated from protobuf message octelium.api.client.daemon.v1.AuthenticateWithAuthenticatorRequest
+ */
+export interface AuthenticateWithAuthenticatorRequest {
+    /**
+     * Domain is the Cluster domain.
+     *
+     * @generated from protobuf field: string domain = 1
+     */
+    domain: string;
+    /**
+     * @generated from protobuf field: octelium.api.main.meta.v1.ObjectReference authenticatorRef = 2
+     */
+    authenticatorRef?: ObjectReference;
+    /**
+     * Type must be set for TOTP Authenticators. It is ignored for TPM
+     * Authenticators.
+     *
+     * @generated from protobuf oneof: type
+     */
+    type: {
+        oneofKind: "totp";
+        /**
+         * @generated from protobuf field: octelium.api.client.daemon.v1.AuthenticateWithAuthenticatorRequest.TOTP totp = 3
+         */
+        totp: AuthenticateWithAuthenticatorRequest_TOTP;
+    } | {
+        oneofKind: undefined;
+    };
+}
+/**
+ * @generated from protobuf message octelium.api.client.daemon.v1.AuthenticateWithAuthenticatorRequest.TOTP
+ */
+export interface AuthenticateWithAuthenticatorRequest_TOTP {
+    /**
+     * Code is the current code of the authenticator application of the User.
+     *
+     * @generated from protobuf field: string code = 1
+     */
+    code: string;
+}
+/**
+ * @generated from protobuf message octelium.api.client.daemon.v1.AuthenticateWithAuthenticatorResponse
+ */
+export interface AuthenticateWithAuthenticatorResponse {
 }
 // @generated message type with reflection information, may provide speed optimized methods
 class GetInfoRequest$Type extends MessageType<GetInfoRequest> {
@@ -3136,6 +3365,753 @@ class ConnectionOptions_ServiceOptions$Type extends MessageType<ConnectionOption
  * @generated MessageType for protobuf message octelium.api.client.daemon.v1.ConnectionOptions.ServiceOptions
  */
 export const ConnectionOptions_ServiceOptions = new ConnectionOptions_ServiceOptions$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class ListAuthenticatorRequest$Type extends MessageType<ListAuthenticatorRequest> {
+    constructor() {
+        super("octelium.api.client.daemon.v1.ListAuthenticatorRequest", [
+            { no: 1, name: "domain", kind: "scalar", T: 9 /*ScalarType.STRING*/ }
+        ]);
+    }
+    create(value?: PartialMessage<ListAuthenticatorRequest>): ListAuthenticatorRequest {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.domain = "";
+        if (value !== undefined)
+            reflectionMergePartial<ListAuthenticatorRequest>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: ListAuthenticatorRequest): ListAuthenticatorRequest {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* string domain */ 1:
+                    message.domain = reader.string();
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: ListAuthenticatorRequest, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* string domain = 1; */
+        if (message.domain !== "")
+            writer.tag(1, WireType.LengthDelimited).string(message.domain);
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message octelium.api.client.daemon.v1.ListAuthenticatorRequest
+ */
+export const ListAuthenticatorRequest = new ListAuthenticatorRequest$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class ListAuthenticatorResponse$Type extends MessageType<ListAuthenticatorResponse> {
+    constructor() {
+        super("octelium.api.client.daemon.v1.ListAuthenticatorResponse", [
+            { no: 1, name: "items", kind: "message", repeat: 2 /*RepeatType.UNPACKED*/, T: () => Authenticator },
+            { no: 2, name: "mainAuthenticatorRef", kind: "message", T: () => ObjectReference },
+            { no: 3, name: "supportedTypes", kind: "enum", repeat: 1 /*RepeatType.PACKED*/, T: () => ["octelium.api.main.auth.v1.Authenticator.Status.Type", Authenticator_Status_Type] }
+        ]);
+    }
+    create(value?: PartialMessage<ListAuthenticatorResponse>): ListAuthenticatorResponse {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.items = [];
+        message.supportedTypes = [];
+        if (value !== undefined)
+            reflectionMergePartial<ListAuthenticatorResponse>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: ListAuthenticatorResponse): ListAuthenticatorResponse {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* repeated octelium.api.main.auth.v1.Authenticator items */ 1:
+                    message.items.push(Authenticator.internalBinaryRead(reader, reader.uint32(), options));
+                    break;
+                case /* octelium.api.main.meta.v1.ObjectReference mainAuthenticatorRef */ 2:
+                    message.mainAuthenticatorRef = ObjectReference.internalBinaryRead(reader, reader.uint32(), options, message.mainAuthenticatorRef);
+                    break;
+                case /* repeated octelium.api.main.auth.v1.Authenticator.Status.Type supportedTypes */ 3:
+                    if (wireType === WireType.LengthDelimited)
+                        for (let e = reader.int32() + reader.pos; reader.pos < e;)
+                            message.supportedTypes.push(reader.int32());
+                    else
+                        message.supportedTypes.push(reader.int32());
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: ListAuthenticatorResponse, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* repeated octelium.api.main.auth.v1.Authenticator items = 1; */
+        for (let i = 0; i < message.items.length; i++)
+            Authenticator.internalBinaryWrite(message.items[i], writer.tag(1, WireType.LengthDelimited).fork(), options).join();
+        /* octelium.api.main.meta.v1.ObjectReference mainAuthenticatorRef = 2; */
+        if (message.mainAuthenticatorRef)
+            ObjectReference.internalBinaryWrite(message.mainAuthenticatorRef, writer.tag(2, WireType.LengthDelimited).fork(), options).join();
+        /* repeated octelium.api.main.auth.v1.Authenticator.Status.Type supportedTypes = 3; */
+        if (message.supportedTypes.length) {
+            writer.tag(3, WireType.LengthDelimited).fork();
+            for (let i = 0; i < message.supportedTypes.length; i++)
+                writer.int32(message.supportedTypes[i]);
+            writer.join();
+        }
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message octelium.api.client.daemon.v1.ListAuthenticatorResponse
+ */
+export const ListAuthenticatorResponse = new ListAuthenticatorResponse$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class CreateAuthenticatorRequest$Type extends MessageType<CreateAuthenticatorRequest> {
+    constructor() {
+        super("octelium.api.client.daemon.v1.CreateAuthenticatorRequest", [
+            { no: 1, name: "domain", kind: "scalar", T: 9 /*ScalarType.STRING*/ },
+            { no: 2, name: "type", kind: "enum", T: () => ["octelium.api.main.auth.v1.Authenticator.Status.Type", Authenticator_Status_Type] },
+            { no: 3, name: "displayName", kind: "scalar", T: 9 /*ScalarType.STRING*/ }
+        ]);
+    }
+    create(value?: PartialMessage<CreateAuthenticatorRequest>): CreateAuthenticatorRequest {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.domain = "";
+        message.type = 0;
+        message.displayName = "";
+        if (value !== undefined)
+            reflectionMergePartial<CreateAuthenticatorRequest>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: CreateAuthenticatorRequest): CreateAuthenticatorRequest {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* string domain */ 1:
+                    message.domain = reader.string();
+                    break;
+                case /* octelium.api.main.auth.v1.Authenticator.Status.Type type */ 2:
+                    message.type = reader.int32();
+                    break;
+                case /* string displayName */ 3:
+                    message.displayName = reader.string();
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: CreateAuthenticatorRequest, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* string domain = 1; */
+        if (message.domain !== "")
+            writer.tag(1, WireType.LengthDelimited).string(message.domain);
+        /* octelium.api.main.auth.v1.Authenticator.Status.Type type = 2; */
+        if (message.type !== 0)
+            writer.tag(2, WireType.Varint).int32(message.type);
+        /* string displayName = 3; */
+        if (message.displayName !== "")
+            writer.tag(3, WireType.LengthDelimited).string(message.displayName);
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message octelium.api.client.daemon.v1.CreateAuthenticatorRequest
+ */
+export const CreateAuthenticatorRequest = new CreateAuthenticatorRequest$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class UpdateAuthenticatorRequest$Type extends MessageType<UpdateAuthenticatorRequest> {
+    constructor() {
+        super("octelium.api.client.daemon.v1.UpdateAuthenticatorRequest", [
+            { no: 1, name: "domain", kind: "scalar", T: 9 /*ScalarType.STRING*/ },
+            { no: 2, name: "authenticatorRef", kind: "message", T: () => ObjectReference },
+            { no: 3, name: "displayName", kind: "scalar", T: 9 /*ScalarType.STRING*/ }
+        ]);
+    }
+    create(value?: PartialMessage<UpdateAuthenticatorRequest>): UpdateAuthenticatorRequest {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.domain = "";
+        message.displayName = "";
+        if (value !== undefined)
+            reflectionMergePartial<UpdateAuthenticatorRequest>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: UpdateAuthenticatorRequest): UpdateAuthenticatorRequest {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* string domain */ 1:
+                    message.domain = reader.string();
+                    break;
+                case /* octelium.api.main.meta.v1.ObjectReference authenticatorRef */ 2:
+                    message.authenticatorRef = ObjectReference.internalBinaryRead(reader, reader.uint32(), options, message.authenticatorRef);
+                    break;
+                case /* string displayName */ 3:
+                    message.displayName = reader.string();
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: UpdateAuthenticatorRequest, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* string domain = 1; */
+        if (message.domain !== "")
+            writer.tag(1, WireType.LengthDelimited).string(message.domain);
+        /* octelium.api.main.meta.v1.ObjectReference authenticatorRef = 2; */
+        if (message.authenticatorRef)
+            ObjectReference.internalBinaryWrite(message.authenticatorRef, writer.tag(2, WireType.LengthDelimited).fork(), options).join();
+        /* string displayName = 3; */
+        if (message.displayName !== "")
+            writer.tag(3, WireType.LengthDelimited).string(message.displayName);
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message octelium.api.client.daemon.v1.UpdateAuthenticatorRequest
+ */
+export const UpdateAuthenticatorRequest = new UpdateAuthenticatorRequest$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class DeleteAuthenticatorRequest$Type extends MessageType<DeleteAuthenticatorRequest> {
+    constructor() {
+        super("octelium.api.client.daemon.v1.DeleteAuthenticatorRequest", [
+            { no: 1, name: "domain", kind: "scalar", T: 9 /*ScalarType.STRING*/ },
+            { no: 2, name: "authenticatorRef", kind: "message", T: () => ObjectReference }
+        ]);
+    }
+    create(value?: PartialMessage<DeleteAuthenticatorRequest>): DeleteAuthenticatorRequest {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.domain = "";
+        if (value !== undefined)
+            reflectionMergePartial<DeleteAuthenticatorRequest>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: DeleteAuthenticatorRequest): DeleteAuthenticatorRequest {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* string domain */ 1:
+                    message.domain = reader.string();
+                    break;
+                case /* octelium.api.main.meta.v1.ObjectReference authenticatorRef */ 2:
+                    message.authenticatorRef = ObjectReference.internalBinaryRead(reader, reader.uint32(), options, message.authenticatorRef);
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: DeleteAuthenticatorRequest, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* string domain = 1; */
+        if (message.domain !== "")
+            writer.tag(1, WireType.LengthDelimited).string(message.domain);
+        /* octelium.api.main.meta.v1.ObjectReference authenticatorRef = 2; */
+        if (message.authenticatorRef)
+            ObjectReference.internalBinaryWrite(message.authenticatorRef, writer.tag(2, WireType.LengthDelimited).fork(), options).join();
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message octelium.api.client.daemon.v1.DeleteAuthenticatorRequest
+ */
+export const DeleteAuthenticatorRequest = new DeleteAuthenticatorRequest$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class DeleteAuthenticatorResponse$Type extends MessageType<DeleteAuthenticatorResponse> {
+    constructor() {
+        super("octelium.api.client.daemon.v1.DeleteAuthenticatorResponse", []);
+    }
+    create(value?: PartialMessage<DeleteAuthenticatorResponse>): DeleteAuthenticatorResponse {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        if (value !== undefined)
+            reflectionMergePartial<DeleteAuthenticatorResponse>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: DeleteAuthenticatorResponse): DeleteAuthenticatorResponse {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: DeleteAuthenticatorResponse, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message octelium.api.client.daemon.v1.DeleteAuthenticatorResponse
+ */
+export const DeleteAuthenticatorResponse = new DeleteAuthenticatorResponse$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class RegisterAuthenticatorBeginRequest$Type extends MessageType<RegisterAuthenticatorBeginRequest> {
+    constructor() {
+        super("octelium.api.client.daemon.v1.RegisterAuthenticatorBeginRequest", [
+            { no: 1, name: "domain", kind: "scalar", T: 9 /*ScalarType.STRING*/ },
+            { no: 2, name: "authenticatorRef", kind: "message", T: () => ObjectReference }
+        ]);
+    }
+    create(value?: PartialMessage<RegisterAuthenticatorBeginRequest>): RegisterAuthenticatorBeginRequest {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.domain = "";
+        if (value !== undefined)
+            reflectionMergePartial<RegisterAuthenticatorBeginRequest>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: RegisterAuthenticatorBeginRequest): RegisterAuthenticatorBeginRequest {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* string domain */ 1:
+                    message.domain = reader.string();
+                    break;
+                case /* octelium.api.main.meta.v1.ObjectReference authenticatorRef */ 2:
+                    message.authenticatorRef = ObjectReference.internalBinaryRead(reader, reader.uint32(), options, message.authenticatorRef);
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: RegisterAuthenticatorBeginRequest, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* string domain = 1; */
+        if (message.domain !== "")
+            writer.tag(1, WireType.LengthDelimited).string(message.domain);
+        /* octelium.api.main.meta.v1.ObjectReference authenticatorRef = 2; */
+        if (message.authenticatorRef)
+            ObjectReference.internalBinaryWrite(message.authenticatorRef, writer.tag(2, WireType.LengthDelimited).fork(), options).join();
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message octelium.api.client.daemon.v1.RegisterAuthenticatorBeginRequest
+ */
+export const RegisterAuthenticatorBeginRequest = new RegisterAuthenticatorBeginRequest$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class RegisterAuthenticatorBeginResponse$Type extends MessageType<RegisterAuthenticatorBeginResponse> {
+    constructor() {
+        super("octelium.api.client.daemon.v1.RegisterAuthenticatorBeginResponse", [
+            { no: 1, name: "totp", kind: "message", oneof: "type", T: () => RegisterAuthenticatorBeginResponse_TOTP }
+        ]);
+    }
+    create(value?: PartialMessage<RegisterAuthenticatorBeginResponse>): RegisterAuthenticatorBeginResponse {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.type = { oneofKind: undefined };
+        if (value !== undefined)
+            reflectionMergePartial<RegisterAuthenticatorBeginResponse>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: RegisterAuthenticatorBeginResponse): RegisterAuthenticatorBeginResponse {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* octelium.api.client.daemon.v1.RegisterAuthenticatorBeginResponse.TOTP totp */ 1:
+                    message.type = {
+                        oneofKind: "totp",
+                        totp: RegisterAuthenticatorBeginResponse_TOTP.internalBinaryRead(reader, reader.uint32(), options, (message.type as any).totp)
+                    };
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: RegisterAuthenticatorBeginResponse, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* octelium.api.client.daemon.v1.RegisterAuthenticatorBeginResponse.TOTP totp = 1; */
+        if (message.type.oneofKind === "totp")
+            RegisterAuthenticatorBeginResponse_TOTP.internalBinaryWrite(message.type.totp, writer.tag(1, WireType.LengthDelimited).fork(), options).join();
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message octelium.api.client.daemon.v1.RegisterAuthenticatorBeginResponse
+ */
+export const RegisterAuthenticatorBeginResponse = new RegisterAuthenticatorBeginResponse$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class RegisterAuthenticatorBeginResponse_TOTP$Type extends MessageType<RegisterAuthenticatorBeginResponse_TOTP> {
+    constructor() {
+        super("octelium.api.client.daemon.v1.RegisterAuthenticatorBeginResponse.TOTP", [
+            { no: 1, name: "url", kind: "scalar", T: 9 /*ScalarType.STRING*/ }
+        ]);
+    }
+    create(value?: PartialMessage<RegisterAuthenticatorBeginResponse_TOTP>): RegisterAuthenticatorBeginResponse_TOTP {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.url = "";
+        if (value !== undefined)
+            reflectionMergePartial<RegisterAuthenticatorBeginResponse_TOTP>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: RegisterAuthenticatorBeginResponse_TOTP): RegisterAuthenticatorBeginResponse_TOTP {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* string url */ 1:
+                    message.url = reader.string();
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: RegisterAuthenticatorBeginResponse_TOTP, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* string url = 1; */
+        if (message.url !== "")
+            writer.tag(1, WireType.LengthDelimited).string(message.url);
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message octelium.api.client.daemon.v1.RegisterAuthenticatorBeginResponse.TOTP
+ */
+export const RegisterAuthenticatorBeginResponse_TOTP = new RegisterAuthenticatorBeginResponse_TOTP$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class RegisterAuthenticatorFinishRequest$Type extends MessageType<RegisterAuthenticatorFinishRequest> {
+    constructor() {
+        super("octelium.api.client.daemon.v1.RegisterAuthenticatorFinishRequest", [
+            { no: 1, name: "domain", kind: "scalar", T: 9 /*ScalarType.STRING*/ },
+            { no: 2, name: "authenticatorRef", kind: "message", T: () => ObjectReference },
+            { no: 3, name: "totp", kind: "message", oneof: "type", T: () => RegisterAuthenticatorFinishRequest_TOTP }
+        ]);
+    }
+    create(value?: PartialMessage<RegisterAuthenticatorFinishRequest>): RegisterAuthenticatorFinishRequest {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.domain = "";
+        message.type = { oneofKind: undefined };
+        if (value !== undefined)
+            reflectionMergePartial<RegisterAuthenticatorFinishRequest>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: RegisterAuthenticatorFinishRequest): RegisterAuthenticatorFinishRequest {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* string domain */ 1:
+                    message.domain = reader.string();
+                    break;
+                case /* octelium.api.main.meta.v1.ObjectReference authenticatorRef */ 2:
+                    message.authenticatorRef = ObjectReference.internalBinaryRead(reader, reader.uint32(), options, message.authenticatorRef);
+                    break;
+                case /* octelium.api.client.daemon.v1.RegisterAuthenticatorFinishRequest.TOTP totp */ 3:
+                    message.type = {
+                        oneofKind: "totp",
+                        totp: RegisterAuthenticatorFinishRequest_TOTP.internalBinaryRead(reader, reader.uint32(), options, (message.type as any).totp)
+                    };
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: RegisterAuthenticatorFinishRequest, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* string domain = 1; */
+        if (message.domain !== "")
+            writer.tag(1, WireType.LengthDelimited).string(message.domain);
+        /* octelium.api.main.meta.v1.ObjectReference authenticatorRef = 2; */
+        if (message.authenticatorRef)
+            ObjectReference.internalBinaryWrite(message.authenticatorRef, writer.tag(2, WireType.LengthDelimited).fork(), options).join();
+        /* octelium.api.client.daemon.v1.RegisterAuthenticatorFinishRequest.TOTP totp = 3; */
+        if (message.type.oneofKind === "totp")
+            RegisterAuthenticatorFinishRequest_TOTP.internalBinaryWrite(message.type.totp, writer.tag(3, WireType.LengthDelimited).fork(), options).join();
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message octelium.api.client.daemon.v1.RegisterAuthenticatorFinishRequest
+ */
+export const RegisterAuthenticatorFinishRequest = new RegisterAuthenticatorFinishRequest$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class RegisterAuthenticatorFinishRequest_TOTP$Type extends MessageType<RegisterAuthenticatorFinishRequest_TOTP> {
+    constructor() {
+        super("octelium.api.client.daemon.v1.RegisterAuthenticatorFinishRequest.TOTP", [
+            { no: 1, name: "code", kind: "scalar", T: 9 /*ScalarType.STRING*/ }
+        ]);
+    }
+    create(value?: PartialMessage<RegisterAuthenticatorFinishRequest_TOTP>): RegisterAuthenticatorFinishRequest_TOTP {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.code = "";
+        if (value !== undefined)
+            reflectionMergePartial<RegisterAuthenticatorFinishRequest_TOTP>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: RegisterAuthenticatorFinishRequest_TOTP): RegisterAuthenticatorFinishRequest_TOTP {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* string code */ 1:
+                    message.code = reader.string();
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: RegisterAuthenticatorFinishRequest_TOTP, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* string code = 1; */
+        if (message.code !== "")
+            writer.tag(1, WireType.LengthDelimited).string(message.code);
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message octelium.api.client.daemon.v1.RegisterAuthenticatorFinishRequest.TOTP
+ */
+export const RegisterAuthenticatorFinishRequest_TOTP = new RegisterAuthenticatorFinishRequest_TOTP$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class AuthenticateWithAuthenticatorRequest$Type extends MessageType<AuthenticateWithAuthenticatorRequest> {
+    constructor() {
+        super("octelium.api.client.daemon.v1.AuthenticateWithAuthenticatorRequest", [
+            { no: 1, name: "domain", kind: "scalar", T: 9 /*ScalarType.STRING*/ },
+            { no: 2, name: "authenticatorRef", kind: "message", T: () => ObjectReference },
+            { no: 3, name: "totp", kind: "message", oneof: "type", T: () => AuthenticateWithAuthenticatorRequest_TOTP }
+        ]);
+    }
+    create(value?: PartialMessage<AuthenticateWithAuthenticatorRequest>): AuthenticateWithAuthenticatorRequest {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.domain = "";
+        message.type = { oneofKind: undefined };
+        if (value !== undefined)
+            reflectionMergePartial<AuthenticateWithAuthenticatorRequest>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: AuthenticateWithAuthenticatorRequest): AuthenticateWithAuthenticatorRequest {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* string domain */ 1:
+                    message.domain = reader.string();
+                    break;
+                case /* octelium.api.main.meta.v1.ObjectReference authenticatorRef */ 2:
+                    message.authenticatorRef = ObjectReference.internalBinaryRead(reader, reader.uint32(), options, message.authenticatorRef);
+                    break;
+                case /* octelium.api.client.daemon.v1.AuthenticateWithAuthenticatorRequest.TOTP totp */ 3:
+                    message.type = {
+                        oneofKind: "totp",
+                        totp: AuthenticateWithAuthenticatorRequest_TOTP.internalBinaryRead(reader, reader.uint32(), options, (message.type as any).totp)
+                    };
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: AuthenticateWithAuthenticatorRequest, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* string domain = 1; */
+        if (message.domain !== "")
+            writer.tag(1, WireType.LengthDelimited).string(message.domain);
+        /* octelium.api.main.meta.v1.ObjectReference authenticatorRef = 2; */
+        if (message.authenticatorRef)
+            ObjectReference.internalBinaryWrite(message.authenticatorRef, writer.tag(2, WireType.LengthDelimited).fork(), options).join();
+        /* octelium.api.client.daemon.v1.AuthenticateWithAuthenticatorRequest.TOTP totp = 3; */
+        if (message.type.oneofKind === "totp")
+            AuthenticateWithAuthenticatorRequest_TOTP.internalBinaryWrite(message.type.totp, writer.tag(3, WireType.LengthDelimited).fork(), options).join();
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message octelium.api.client.daemon.v1.AuthenticateWithAuthenticatorRequest
+ */
+export const AuthenticateWithAuthenticatorRequest = new AuthenticateWithAuthenticatorRequest$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class AuthenticateWithAuthenticatorRequest_TOTP$Type extends MessageType<AuthenticateWithAuthenticatorRequest_TOTP> {
+    constructor() {
+        super("octelium.api.client.daemon.v1.AuthenticateWithAuthenticatorRequest.TOTP", [
+            { no: 1, name: "code", kind: "scalar", T: 9 /*ScalarType.STRING*/ }
+        ]);
+    }
+    create(value?: PartialMessage<AuthenticateWithAuthenticatorRequest_TOTP>): AuthenticateWithAuthenticatorRequest_TOTP {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        message.code = "";
+        if (value !== undefined)
+            reflectionMergePartial<AuthenticateWithAuthenticatorRequest_TOTP>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: AuthenticateWithAuthenticatorRequest_TOTP): AuthenticateWithAuthenticatorRequest_TOTP {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                case /* string code */ 1:
+                    message.code = reader.string();
+                    break;
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: AuthenticateWithAuthenticatorRequest_TOTP, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        /* string code = 1; */
+        if (message.code !== "")
+            writer.tag(1, WireType.LengthDelimited).string(message.code);
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message octelium.api.client.daemon.v1.AuthenticateWithAuthenticatorRequest.TOTP
+ */
+export const AuthenticateWithAuthenticatorRequest_TOTP = new AuthenticateWithAuthenticatorRequest_TOTP$Type();
+// @generated message type with reflection information, may provide speed optimized methods
+class AuthenticateWithAuthenticatorResponse$Type extends MessageType<AuthenticateWithAuthenticatorResponse> {
+    constructor() {
+        super("octelium.api.client.daemon.v1.AuthenticateWithAuthenticatorResponse", []);
+    }
+    create(value?: PartialMessage<AuthenticateWithAuthenticatorResponse>): AuthenticateWithAuthenticatorResponse {
+        const message = globalThis.Object.create((this.messagePrototype!));
+        if (value !== undefined)
+            reflectionMergePartial<AuthenticateWithAuthenticatorResponse>(this, message, value);
+        return message;
+    }
+    internalBinaryRead(reader: IBinaryReader, length: number, options: BinaryReadOptions, target?: AuthenticateWithAuthenticatorResponse): AuthenticateWithAuthenticatorResponse {
+        let message = target ?? this.create(), end = reader.pos + length;
+        while (reader.pos < end) {
+            let [fieldNo, wireType] = reader.tag();
+            switch (fieldNo) {
+                default:
+                    let u = options.readUnknownField;
+                    if (u === "throw")
+                        throw new globalThis.Error(`Unknown field ${fieldNo} (wire type ${wireType}) for ${this.typeName}`);
+                    let d = reader.skip(wireType);
+                    if (u !== false)
+                        (u === true ? UnknownFieldHandler.onRead : u)(this.typeName, message, fieldNo, wireType, d);
+            }
+        }
+        return message;
+    }
+    internalBinaryWrite(message: AuthenticateWithAuthenticatorResponse, writer: IBinaryWriter, options: BinaryWriteOptions): IBinaryWriter {
+        let u = options.writeUnknownFields;
+        if (u !== false)
+            (u == true ? UnknownFieldHandler.onWrite : u)(this.typeName, message, writer);
+        return writer;
+    }
+}
+/**
+ * @generated MessageType for protobuf message octelium.api.client.daemon.v1.AuthenticateWithAuthenticatorResponse
+ */
+export const AuthenticateWithAuthenticatorResponse = new AuthenticateWithAuthenticatorResponse$Type();
 /**
  * @generated ServiceType for protobuf service octelium.api.client.daemon.v1.MainService
  */
@@ -3151,5 +4127,12 @@ export const MainService = new ServiceType("octelium.api.client.daemon.v1.MainSe
     { name: "CancelOperation", options: {}, I: CancelOperationRequest, O: Operation },
     { name: "GetAPICredential", options: {}, I: GetAPICredentialRequest, O: GetAPICredentialResponse },
     { name: "UpdateDomainSettings", options: {}, I: UpdateDomainSettingsRequest, O: DomainSettings },
-    { name: "DeleteDomain", options: {}, I: DeleteDomainRequest, O: Operation }
+    { name: "DeleteDomain", options: {}, I: DeleteDomainRequest, O: Operation },
+    { name: "ListAuthenticator", options: {}, I: ListAuthenticatorRequest, O: ListAuthenticatorResponse },
+    { name: "CreateAuthenticator", options: {}, I: CreateAuthenticatorRequest, O: Authenticator },
+    { name: "UpdateAuthenticator", options: {}, I: UpdateAuthenticatorRequest, O: Authenticator },
+    { name: "DeleteAuthenticator", options: {}, I: DeleteAuthenticatorRequest, O: DeleteAuthenticatorResponse },
+    { name: "RegisterAuthenticatorBegin", options: {}, I: RegisterAuthenticatorBeginRequest, O: RegisterAuthenticatorBeginResponse },
+    { name: "RegisterAuthenticatorFinish", options: {}, I: RegisterAuthenticatorFinishRequest, O: Authenticator },
+    { name: "AuthenticateWithAuthenticator", options: {}, I: AuthenticateWithAuthenticatorRequest, O: AuthenticateWithAuthenticatorResponse }
 ]);

@@ -6,11 +6,11 @@ use octelium_client::api::daemonv1::{action, Principal};
 use octelium_client::auth::Callback;
 use octelium_client::cluster::get_channel_factory;
 use octelium_client::db::Db;
+use octelium_client::device::HostDevice;
 use octelium_client::error::{Error, Result};
 use octelium_client::network::run_network_monitor;
-use octelium_client::secret::{get_or_create_installation_id, get_or_create_state_key};
+use octelium_client::secret::get_or_create_state_key;
 use octelium_client::service::{get_in_process_channel, ClientProvider, ClientService};
-use octelium_client::session::DeviceInfo;
 use octelium_client::vpn::{run_vpn_monitor, VpnConnector};
 use octelium_client::{Client, ClientOpts};
 use tokio::sync::OnceCell;
@@ -121,15 +121,11 @@ async fn new_client(user_agent: &str) -> Result<Client> {
     let store = cfg.get_secret_store();
 
     let db = Db::open(&state_dir, &get_or_create_state_key(&store, &state_dir)?)?;
-    let installation_id = get_or_create_installation_id(&store)?;
     let vpn = VpnManager::new(&cfg).await?;
 
     let ret = Client::new(ClientOpts {
         db,
-        device: DeviceInfo {
-            installation_id,
-            name: get_device_name(),
-        },
+        device: Arc::new(HostDevice::new(None)),
         channels: get_channel_factory(user_agent),
         callback: Callback::App,
         connector: Arc::new(VpnConnector::new(vpn.clone())),
@@ -141,11 +137,4 @@ async fn new_client(user_agent: &str) -> Result<Client> {
     tokio::spawn(async move { run_network_monitor(client.network()).await });
 
     Ok(ret)
-}
-
-pub(crate) fn get_device_name() -> String {
-    nix::unistd::gethostname()
-        .ok()
-        .and_then(|itm| itm.into_string().ok())
-        .unwrap_or_default()
 }

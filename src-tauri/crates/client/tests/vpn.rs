@@ -88,7 +88,7 @@ impl FakeVpn {
     fn run(self: &Arc<Self>, domain: &str, opts: Option<ConnectionOptions>) {
         let client = Client::new(ClientOpts {
             db: Db::open(&self.dir, &[1; 32]).unwrap(),
-            device: get_device(),
+            device: Arc::new(FakeDevice::default()),
             channels: self.cluster.channels(),
             callback: Callback::App,
             connector: Arc::new(TunnelConnector {
@@ -228,7 +228,7 @@ impl Env {
     fn client(&self) -> Client {
         Client::new(ClientOpts {
             db: Db::open(self.dir.path(), &[1; 32]).unwrap(),
-            device: get_device(),
+            device: Arc::new(FakeDevice::default()),
             channels: self.cluster.channels(),
             callback: Callback::App,
             connector: self.connector(),

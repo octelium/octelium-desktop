@@ -4,7 +4,6 @@ use crate::db::{create_file_atomically, get_random_bytes, DB_FILE_NAME, ENCRYPTI
 use crate::error::{Error, Result};
 
 pub const STATE_KEY_ACCOUNT: &str = "state-key";
-pub const INSTALLATION_ID_ACCOUNT: &str = "installation-id";
 
 pub trait SecretStore: Send + Sync {
     fn get(&self, account: &str) -> Result<Option<Vec<u8>>>;
@@ -88,32 +87,6 @@ fn read_state_key(store: &dyn SecretStore) -> Result<Option<Vec<u8>>> {
     }
 }
 
-pub fn get_installation_id(store: &dyn SecretStore) -> Result<Option<String>> {
-    let Some(ret) = store.get(INSTALLATION_ID_ACCOUNT)? else {
-        return Ok(None);
-    };
-
-    String::from_utf8(ret)
-        .ok()
-        .filter(|itm| !itm.is_empty())
-        .map(Some)
-        .ok_or_else(|| Error::internal("The stored installation ID is invalid"))
-}
-
-pub fn get_or_create_installation_id(store: &dyn SecretStore) -> Result<String> {
-    if let Some(ret) = get_installation_id(store)? {
-        return Ok(ret);
-    }
-
-    store.add(
-        INSTALLATION_ID_ACCOUNT,
-        uuid::Uuid::new_v4().to_string().as_bytes(),
-    )?;
-
-    get_installation_id(store)?
-        .ok_or_else(|| Error::internal("The installation ID could not be stored"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -156,10 +129,7 @@ mod tests {
 
         let get = || {
             let store = FileSecretStore::new(dir.path());
-            (
-                get_or_create_state_key(&store, dir.path()).unwrap(),
-                get_or_create_installation_id(&store).unwrap(),
-            )
+            get_or_create_state_key(&store, dir.path()).unwrap()
         };
 
         std::thread::scope(|s| {
@@ -190,22 +160,5 @@ mod tests {
         std::fs::write(dir.path().join(DB_FILE_NAME), b"state").unwrap();
         assert!(get_or_create_state_key(&store, dir.path()).is_err());
         assert_eq!(store.get(STATE_KEY_ACCOUNT).unwrap(), None);
-    }
-
-    #[test]
-    fn test_installation_id() {
-        let dir = tempfile::tempdir().unwrap();
-        let store = FileSecretStore::new(dir.path());
-
-        assert_eq!(get_installation_id(&store).unwrap(), None);
-
-        let id = get_or_create_installation_id(&store).unwrap();
-        assert_eq!(id.len(), 36);
-        assert_eq!(get_or_create_installation_id(&store).unwrap(), id);
-        assert_eq!(get_installation_id(&store).unwrap(), Some(id));
-
-        store.delete(INSTALLATION_ID_ACCOUNT).unwrap();
-        store.add(INSTALLATION_ID_ACCOUNT, &[0xff]).unwrap();
-        assert!(get_or_create_installation_id(&store).is_err());
     }
 }

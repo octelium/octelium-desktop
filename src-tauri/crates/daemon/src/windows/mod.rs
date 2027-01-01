@@ -9,16 +9,13 @@ use std::path::{Path, PathBuf};
 
 use octelium_client::secret::SecretStore;
 use octelium_client::windows::dpapi::DpapiSecretStore;
-use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_MORE_DATA};
+use windows_sys::Win32::Foundation::ERROR_ALREADY_EXISTS;
 use windows_sys::Win32::Storage::FileSystem::{
     CreateDirectoryW, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_GENERIC_READ, READ_CONTROL, WRITE_DAC,
 };
-use windows_sys::Win32::System::SystemInformation::{
-    ComputerNamePhysicalDnsHostname, GetComputerNameExW,
-};
 
-use security::{from_wide, get_owner, set_dacl, to_wide, SecurityDescriptor};
+use security::{get_owner, set_dacl, to_wide, SecurityDescriptor};
 
 pub use listener::Listener;
 pub use user::User;
@@ -127,29 +124,6 @@ pub fn new_secret_store(dir: &Path) -> impl SecretStore {
     DpapiSecretStore::new(dir)
 }
 
-pub fn get_hostname() -> String {
-    let mut len = 0;
-    unsafe {
-        GetComputerNameExW(
-            ComputerNamePhysicalDnsHostname,
-            std::ptr::null_mut(),
-            &mut len,
-        )
-    };
-    if io::Error::last_os_error().raw_os_error() != Some(ERROR_MORE_DATA as i32) {
-        return String::new();
-    }
-
-    let mut ret = vec![0u16; len as usize];
-    let is_ok =
-        unsafe { GetComputerNameExW(ComputerNamePhysicalDnsHostname, ret.as_mut_ptr(), &mut len) };
-    if is_ok == 0 {
-        return String::new();
-    }
-
-    from_wide(&ret)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -197,12 +171,6 @@ mod tests {
         let file = dir.path().join("file");
         std::fs::write(&file, b"data").unwrap();
         assert!(create_private_dir(&file.join("dir-1").join("dir-2")).is_err());
-    }
-
-    #[test]
-    fn test_get_hostname() {
-        assert!(!get_hostname().is_empty());
-        assert!(!get_hostname().contains('\0'));
     }
 
     #[test]

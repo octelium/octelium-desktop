@@ -20,10 +20,7 @@ dispatch2 = "0.3"
 http = "1"
 ipnet = "2"
 log = "0.4"
-nix = { version = "0.31", default-features = false, features = [
-  "hostname",
-  "user",
-] }
+nix = { version = "0.31", default-features = false, features = ["user"] }
 objc2 = "0.6"
 objc2-app-kit = "0.3"
 objc2-authentication-services = "0.3"

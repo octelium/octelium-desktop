@@ -12,17 +12,23 @@ use tonic::transport::{Channel, Endpoint, Server};
 use tonic::{Request, Response, Status};
 use tower::service_fn;
 
+use crate::api::authv1::Authenticator;
 use crate::api::daemonv1::main_service_server::{MainService, MainServiceServer};
 use crate::api::daemonv1::{
-    AuthenticateRequest, CancelOperationRequest, ConnectRequest, DeleteDomainRequest,
-    DisconnectRequest, DomainSettings, GetApiCredentialRequest, GetApiCredentialResponse,
-    GetInfoRequest, GetInfoResponse, GetOperationRequest, GetStatusRequest, GetStatusResponse,
-    LogoutRequest, Operation, Principal, UpdateDomainSettingsRequest, WatchStatusRequest,
+    AuthenticateRequest, AuthenticateWithAuthenticatorRequest,
+    AuthenticateWithAuthenticatorResponse, CancelOperationRequest, ConnectRequest,
+    CreateAuthenticatorRequest, DeleteAuthenticatorRequest, DeleteAuthenticatorResponse,
+    DeleteDomainRequest, DisconnectRequest, DomainSettings, GetApiCredentialRequest,
+    GetApiCredentialResponse, GetInfoRequest, GetInfoResponse, GetOperationRequest,
+    GetStatusRequest, GetStatusResponse, ListAuthenticatorRequest, ListAuthenticatorResponse,
+    LogoutRequest, Operation, Principal, RegisterAuthenticatorBeginRequest,
+    RegisterAuthenticatorBeginResponse, RegisterAuthenticatorFinishRequest,
+    UpdateAuthenticatorRequest, UpdateDomainSettingsRequest, WatchStatusRequest,
 };
 use crate::client::Client;
 
 pub const API_MAJOR_VERSION: u32 = 1;
-pub const API_MINOR_VERSION: u32 = 0;
+pub const API_MINOR_VERSION: u32 = 2;
 
 const IN_PROCESS_BUFFER_LEN: usize = 256 * 1024;
 
@@ -187,5 +193,73 @@ impl<P: ClientProvider> MainService for ClientService<P> {
     async fn delete_domain(&self, req: Request<DeleteDomainRequest>) -> Result<Operation> {
         let c = self.get_client(&req).await?;
         Ok(Response::new(c.delete_domain(&req.into_inner().domain)?))
+    }
+
+    async fn list_authenticator(
+        &self,
+        req: Request<ListAuthenticatorRequest>,
+    ) -> Result<ListAuthenticatorResponse> {
+        let c = self.get_client(&req).await?;
+        Ok(Response::new(
+            c.list_authenticator(&req.into_inner().domain).await?,
+        ))
+    }
+
+    async fn create_authenticator(
+        &self,
+        req: Request<CreateAuthenticatorRequest>,
+    ) -> Result<Authenticator> {
+        let c = self.get_client(&req).await?;
+        Ok(Response::new(
+            c.create_authenticator(req.into_inner()).await?,
+        ))
+    }
+
+    async fn update_authenticator(
+        &self,
+        req: Request<UpdateAuthenticatorRequest>,
+    ) -> Result<Authenticator> {
+        let c = self.get_client(&req).await?;
+        Ok(Response::new(
+            c.update_authenticator(req.into_inner()).await?,
+        ))
+    }
+
+    async fn delete_authenticator(
+        &self,
+        req: Request<DeleteAuthenticatorRequest>,
+    ) -> Result<DeleteAuthenticatorResponse> {
+        let c = self.get_client(&req).await?;
+        c.delete_authenticator(req.into_inner()).await?;
+        Ok(Response::new(DeleteAuthenticatorResponse {}))
+    }
+
+    async fn register_authenticator_begin(
+        &self,
+        req: Request<RegisterAuthenticatorBeginRequest>,
+    ) -> Result<RegisterAuthenticatorBeginResponse> {
+        let c = self.get_client(&req).await?;
+        Ok(Response::new(
+            c.register_authenticator_begin(req.into_inner()).await?,
+        ))
+    }
+
+    async fn register_authenticator_finish(
+        &self,
+        req: Request<RegisterAuthenticatorFinishRequest>,
+    ) -> Result<Authenticator> {
+        let c = self.get_client(&req).await?;
+        Ok(Response::new(
+            c.register_authenticator_finish(req.into_inner()).await?,
+        ))
+    }
+
+    async fn authenticate_with_authenticator(
+        &self,
+        req: Request<AuthenticateWithAuthenticatorRequest>,
+    ) -> Result<AuthenticateWithAuthenticatorResponse> {
+        let c = self.get_client(&req).await?;
+        c.authenticate_with_authenticator(req.into_inner()).await?;
+        Ok(Response::new(AuthenticateWithAuthenticatorResponse {}))
     }
 }

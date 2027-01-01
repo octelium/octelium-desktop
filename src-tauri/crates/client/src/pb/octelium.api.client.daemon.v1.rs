@@ -986,6 +986,182 @@ pub mod connection_options {
         }
     }
 }
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct ListAuthenticatorRequest {
+    /// Domain is the Cluster domain.
+    #[prost(string, tag = "1")]
+    pub domain: ::prost::alloc::string::String,
+}
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, ::prost::Message)]
+pub struct ListAuthenticatorResponse {
+    #[prost(message, repeated, tag = "1")]
+    pub items: ::prost::alloc::vec::Vec<
+        super::super::super::main::auth::v1::Authenticator,
+    >,
+    /// MainAuthenticatorRef is the Authenticator that is used by the daemon in
+    /// order to renew the credentials of the current Session if any.
+    #[prost(message, optional, tag = "2")]
+    pub main_authenticator_ref: ::core::option::Option<
+        super::super::super::main::meta::v1::ObjectReference,
+    >,
+    /// SupportedTypes is the Authenticator types that can be registered and used
+    /// by this daemon on this host.
+    #[prost(
+        enumeration = "super::super::super::main::auth::v1::authenticator::status::Type",
+        repeated,
+        tag = "3"
+    )]
+    pub supported_types: ::prost::alloc::vec::Vec<i32>,
+}
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct CreateAuthenticatorRequest {
+    /// Domain is the Cluster domain.
+    #[prost(string, tag = "1")]
+    pub domain: ::prost::alloc::string::String,
+    /// Type is the type of the Authenticator. It must be one of the supportedTypes
+    /// of ListAuthenticatorResponse.
+    #[prost(
+        enumeration = "super::super::super::main::auth::v1::authenticator::status::Type",
+        tag = "2"
+    )]
+    pub r#type: i32,
+    #[prost(string, tag = "3")]
+    pub display_name: ::prost::alloc::string::String,
+}
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct UpdateAuthenticatorRequest {
+    /// Domain is the Cluster domain.
+    #[prost(string, tag = "1")]
+    pub domain: ::prost::alloc::string::String,
+    #[prost(message, optional, tag = "2")]
+    pub authenticator_ref: ::core::option::Option<
+        super::super::super::main::meta::v1::ObjectReference,
+    >,
+    #[prost(string, tag = "3")]
+    pub display_name: ::prost::alloc::string::String,
+}
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct DeleteAuthenticatorRequest {
+    /// Domain is the Cluster domain.
+    #[prost(string, tag = "1")]
+    pub domain: ::prost::alloc::string::String,
+    #[prost(message, optional, tag = "2")]
+    pub authenticator_ref: ::core::option::Option<
+        super::super::super::main::meta::v1::ObjectReference,
+    >,
+}
+#[allow(clippy::all)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct DeleteAuthenticatorResponse {}
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct RegisterAuthenticatorBeginRequest {
+    /// Domain is the Cluster domain.
+    #[prost(string, tag = "1")]
+    pub domain: ::prost::alloc::string::String,
+    #[prost(message, optional, tag = "2")]
+    pub authenticator_ref: ::core::option::Option<
+        super::super::super::main::meta::v1::ObjectReference,
+    >,
+}
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct RegisterAuthenticatorBeginResponse {
+    /// Type is set whenever the registration requires the interaction of the User.
+    /// Otherwise, the Authenticator is already registered.
+    #[prost(oneof = "register_authenticator_begin_response::Type", tags = "1")]
+    pub r#type: ::core::option::Option<register_authenticator_begin_response::Type>,
+}
+/// Nested message and enum types in `RegisterAuthenticatorBeginResponse`.
+pub mod register_authenticator_begin_response {
+    #[allow(clippy::all)]
+    #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+    pub struct Totp {
+        /// URL is the otpauth URL that is supposed to be added to the authenticator
+        /// application of the User. It contains the TOTP secret and it must never be
+        /// persisted by the caller.
+        #[prost(string, tag = "1")]
+        pub url: ::prost::alloc::string::String,
+    }
+    /// Type is set whenever the registration requires the interaction of the User.
+    /// Otherwise, the Authenticator is already registered.
+    #[allow(clippy::all)]
+    #[derive(Clone, PartialEq, Eq, Hash, ::prost::Oneof)]
+    pub enum Type {
+        #[prost(message, tag = "1")]
+        Totp(Totp),
+    }
+}
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct RegisterAuthenticatorFinishRequest {
+    /// Domain is the Cluster domain.
+    #[prost(string, tag = "1")]
+    pub domain: ::prost::alloc::string::String,
+    #[prost(message, optional, tag = "2")]
+    pub authenticator_ref: ::core::option::Option<
+        super::super::super::main::meta::v1::ObjectReference,
+    >,
+    #[prost(oneof = "register_authenticator_finish_request::Type", tags = "3")]
+    pub r#type: ::core::option::Option<register_authenticator_finish_request::Type>,
+}
+/// Nested message and enum types in `RegisterAuthenticatorFinishRequest`.
+pub mod register_authenticator_finish_request {
+    #[allow(clippy::all)]
+    #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+    pub struct Totp {
+        /// Code is the current code of the authenticator application of the User.
+        #[prost(string, tag = "1")]
+        pub code: ::prost::alloc::string::String,
+    }
+    #[allow(clippy::all)]
+    #[derive(Clone, PartialEq, Eq, Hash, ::prost::Oneof)]
+    pub enum Type {
+        #[prost(message, tag = "3")]
+        Totp(Totp),
+    }
+}
+#[allow(clippy::all)]
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct AuthenticateWithAuthenticatorRequest {
+    /// Domain is the Cluster domain.
+    #[prost(string, tag = "1")]
+    pub domain: ::prost::alloc::string::String,
+    #[prost(message, optional, tag = "2")]
+    pub authenticator_ref: ::core::option::Option<
+        super::super::super::main::meta::v1::ObjectReference,
+    >,
+    /// Type must be set for TOTP Authenticators. It is ignored for TPM
+    /// Authenticators.
+    #[prost(oneof = "authenticate_with_authenticator_request::Type", tags = "3")]
+    pub r#type: ::core::option::Option<authenticate_with_authenticator_request::Type>,
+}
+/// Nested message and enum types in `AuthenticateWithAuthenticatorRequest`.
+pub mod authenticate_with_authenticator_request {
+    #[allow(clippy::all)]
+    #[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+    pub struct Totp {
+        /// Code is the current code of the authenticator application of the User.
+        #[prost(string, tag = "1")]
+        pub code: ::prost::alloc::string::String,
+    }
+    /// Type must be set for TOTP Authenticators. It is ignored for TPM
+    /// Authenticators.
+    #[allow(clippy::all)]
+    #[derive(Clone, PartialEq, Eq, Hash, ::prost::Oneof)]
+    pub enum Type {
+        #[prost(message, tag = "3")]
+        Totp(Totp),
+    }
+}
+#[allow(clippy::all)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct AuthenticateWithAuthenticatorResponse {}
 /// Generated client implementations.
 pub mod main_service_client {
     #![allow(
@@ -1529,6 +1705,235 @@ pub mod main_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
+        /// ListAuthenticator lists the Authenticators of the User of the current
+        /// Session of a domain.
+        ///
+        /// All the Authenticator RPCs require the domain to be authenticated.
+        /// Otherwise, they return UNAUTHENTICATED. The daemon carries out the calls to
+        /// the Cluster on its own since they need the refresh token which is never
+        /// exposed via this API.
+        pub async fn list_authenticator(
+            &mut self,
+            request: impl tonic::IntoRequest<super::ListAuthenticatorRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ListAuthenticatorResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/octelium.api.client.daemon.v1.MainService/ListAuthenticator",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new(
+                        "octelium.api.client.daemon.v1.MainService",
+                        "ListAuthenticator",
+                    ),
+                );
+            self.inner.unary(req, path, codec).await
+        }
+        /// CreateAuthenticator creates an Authenticator. The created Authenticator
+        /// cannot be used until it is registered via RegisterAuthenticatorBegin.
+        ///
+        /// Creating a TPM Authenticator returns FAILED_PRECONDITION whenever the host
+        /// does not have a usable TPM 2.0.
+        pub async fn create_authenticator(
+            &mut self,
+            request: impl tonic::IntoRequest<super::CreateAuthenticatorRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::super::super::super::main::auth::v1::Authenticator>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/octelium.api.client.daemon.v1.MainService/CreateAuthenticator",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new(
+                        "octelium.api.client.daemon.v1.MainService",
+                        "CreateAuthenticator",
+                    ),
+                );
+            self.inner.unary(req, path, codec).await
+        }
+        /// UpdateAuthenticator updates the display name of an Authenticator.
+        pub async fn update_authenticator(
+            &mut self,
+            request: impl tonic::IntoRequest<super::UpdateAuthenticatorRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::super::super::super::main::auth::v1::Authenticator>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/octelium.api.client.daemon.v1.MainService/UpdateAuthenticator",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new(
+                        "octelium.api.client.daemon.v1.MainService",
+                        "UpdateAuthenticator",
+                    ),
+                );
+            self.inner.unary(req, path, codec).await
+        }
+        /// DeleteAuthenticator deletes an Authenticator.
+        pub async fn delete_authenticator(
+            &mut self,
+            request: impl tonic::IntoRequest<super::DeleteAuthenticatorRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::DeleteAuthenticatorResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/octelium.api.client.daemon.v1.MainService/DeleteAuthenticator",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new(
+                        "octelium.api.client.daemon.v1.MainService",
+                        "DeleteAuthenticator",
+                    ),
+                );
+            self.inner.unary(req, path, codec).await
+        }
+        /// RegisterAuthenticatorBegin begins registering an Authenticator that is not
+        /// registered yet.
+        ///
+        /// The daemon carries out the entire registration of a TPM Authenticator using
+        /// the TPM of the host before returning. On the other hand, a TOTP
+        /// Authenticator is only registered once the frontend calls
+        /// RegisterAuthenticatorFinish with a code that is generated by the
+        /// authenticator application of the User.
+        pub async fn register_authenticator_begin(
+            &mut self,
+            request: impl tonic::IntoRequest<super::RegisterAuthenticatorBeginRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::RegisterAuthenticatorBeginResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/octelium.api.client.daemon.v1.MainService/RegisterAuthenticatorBegin",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new(
+                        "octelium.api.client.daemon.v1.MainService",
+                        "RegisterAuthenticatorBegin",
+                    ),
+                );
+            self.inner.unary(req, path, codec).await
+        }
+        /// RegisterAuthenticatorFinish finishes registering a TOTP Authenticator.
+        pub async fn register_authenticator_finish(
+            &mut self,
+            request: impl tonic::IntoRequest<super::RegisterAuthenticatorFinishRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::super::super::super::main::auth::v1::Authenticator>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/octelium.api.client.daemon.v1.MainService/RegisterAuthenticatorFinish",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new(
+                        "octelium.api.client.daemon.v1.MainService",
+                        "RegisterAuthenticatorFinish",
+                    ),
+                );
+            self.inner.unary(req, path, codec).await
+        }
+        /// AuthenticateWithAuthenticator re-authenticates the current Session of a
+        /// domain using a registered Authenticator and it stores the resulting
+        /// credentials.
+        pub async fn authenticate_with_authenticator(
+            &mut self,
+            request: impl tonic::IntoRequest<super::AuthenticateWithAuthenticatorRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::AuthenticateWithAuthenticatorResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/octelium.api.client.daemon.v1.MainService/AuthenticateWithAuthenticator",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new(
+                        "octelium.api.client.daemon.v1.MainService",
+                        "AuthenticateWithAuthenticator",
+                    ),
+                );
+            self.inner.unary(req, path, codec).await
+        }
     }
 }
 /// Generated server implementations.
@@ -1727,6 +2132,95 @@ pub mod main_service_server {
             &self,
             request: tonic::Request<super::DeleteDomainRequest>,
         ) -> std::result::Result<tonic::Response<super::Operation>, tonic::Status> {
+            Err(tonic::Status::unimplemented("Not yet implemented"))
+        }
+        /// ListAuthenticator lists the Authenticators of the User of the current
+        /// Session of a domain.
+        ///
+        /// All the Authenticator RPCs require the domain to be authenticated.
+        /// Otherwise, they return UNAUTHENTICATED. The daemon carries out the calls to
+        /// the Cluster on its own since they need the refresh token which is never
+        /// exposed via this API.
+        async fn list_authenticator(
+            &self,
+            request: tonic::Request<super::ListAuthenticatorRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::ListAuthenticatorResponse>,
+            tonic::Status,
+        > {
+            Err(tonic::Status::unimplemented("Not yet implemented"))
+        }
+        /// CreateAuthenticator creates an Authenticator. The created Authenticator
+        /// cannot be used until it is registered via RegisterAuthenticatorBegin.
+        ///
+        /// Creating a TPM Authenticator returns FAILED_PRECONDITION whenever the host
+        /// does not have a usable TPM 2.0.
+        async fn create_authenticator(
+            &self,
+            request: tonic::Request<super::CreateAuthenticatorRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::super::super::super::main::auth::v1::Authenticator>,
+            tonic::Status,
+        > {
+            Err(tonic::Status::unimplemented("Not yet implemented"))
+        }
+        /// UpdateAuthenticator updates the display name of an Authenticator.
+        async fn update_authenticator(
+            &self,
+            request: tonic::Request<super::UpdateAuthenticatorRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::super::super::super::main::auth::v1::Authenticator>,
+            tonic::Status,
+        > {
+            Err(tonic::Status::unimplemented("Not yet implemented"))
+        }
+        /// DeleteAuthenticator deletes an Authenticator.
+        async fn delete_authenticator(
+            &self,
+            request: tonic::Request<super::DeleteAuthenticatorRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::DeleteAuthenticatorResponse>,
+            tonic::Status,
+        > {
+            Err(tonic::Status::unimplemented("Not yet implemented"))
+        }
+        /// RegisterAuthenticatorBegin begins registering an Authenticator that is not
+        /// registered yet.
+        ///
+        /// The daemon carries out the entire registration of a TPM Authenticator using
+        /// the TPM of the host before returning. On the other hand, a TOTP
+        /// Authenticator is only registered once the frontend calls
+        /// RegisterAuthenticatorFinish with a code that is generated by the
+        /// authenticator application of the User.
+        async fn register_authenticator_begin(
+            &self,
+            request: tonic::Request<super::RegisterAuthenticatorBeginRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::RegisterAuthenticatorBeginResponse>,
+            tonic::Status,
+        > {
+            Err(tonic::Status::unimplemented("Not yet implemented"))
+        }
+        /// RegisterAuthenticatorFinish finishes registering a TOTP Authenticator.
+        async fn register_authenticator_finish(
+            &self,
+            request: tonic::Request<super::RegisterAuthenticatorFinishRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::super::super::super::main::auth::v1::Authenticator>,
+            tonic::Status,
+        > {
+            Err(tonic::Status::unimplemented("Not yet implemented"))
+        }
+        /// AuthenticateWithAuthenticator re-authenticates the current Session of a
+        /// domain using a registered Authenticator and it stores the resulting
+        /// credentials.
+        async fn authenticate_with_authenticator(
+            &self,
+            request: tonic::Request<super::AuthenticateWithAuthenticatorRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::AuthenticateWithAuthenticatorResponse>,
+            tonic::Status,
+        > {
             Err(tonic::Status::unimplemented("Not yet implemented"))
         }
     }
@@ -2372,6 +2866,346 @@ pub mod main_service_server {
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = DeleteDomainSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/octelium.api.client.daemon.v1.MainService/ListAuthenticator" => {
+                    #[allow(non_camel_case_types)]
+                    struct ListAuthenticatorSvc<T: MainService>(pub Arc<T>);
+                    impl<
+                        T: MainService,
+                    > tonic::server::UnaryService<super::ListAuthenticatorRequest>
+                    for ListAuthenticatorSvc<T> {
+                        type Response = super::ListAuthenticatorResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::ListAuthenticatorRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as MainService>::list_authenticator(&inner, request)
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = ListAuthenticatorSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/octelium.api.client.daemon.v1.MainService/CreateAuthenticator" => {
+                    #[allow(non_camel_case_types)]
+                    struct CreateAuthenticatorSvc<T: MainService>(pub Arc<T>);
+                    impl<
+                        T: MainService,
+                    > tonic::server::UnaryService<super::CreateAuthenticatorRequest>
+                    for CreateAuthenticatorSvc<T> {
+                        type Response = super::super::super::super::main::auth::v1::Authenticator;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::CreateAuthenticatorRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as MainService>::create_authenticator(&inner, request)
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = CreateAuthenticatorSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/octelium.api.client.daemon.v1.MainService/UpdateAuthenticator" => {
+                    #[allow(non_camel_case_types)]
+                    struct UpdateAuthenticatorSvc<T: MainService>(pub Arc<T>);
+                    impl<
+                        T: MainService,
+                    > tonic::server::UnaryService<super::UpdateAuthenticatorRequest>
+                    for UpdateAuthenticatorSvc<T> {
+                        type Response = super::super::super::super::main::auth::v1::Authenticator;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::UpdateAuthenticatorRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as MainService>::update_authenticator(&inner, request)
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = UpdateAuthenticatorSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/octelium.api.client.daemon.v1.MainService/DeleteAuthenticator" => {
+                    #[allow(non_camel_case_types)]
+                    struct DeleteAuthenticatorSvc<T: MainService>(pub Arc<T>);
+                    impl<
+                        T: MainService,
+                    > tonic::server::UnaryService<super::DeleteAuthenticatorRequest>
+                    for DeleteAuthenticatorSvc<T> {
+                        type Response = super::DeleteAuthenticatorResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::DeleteAuthenticatorRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as MainService>::delete_authenticator(&inner, request)
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = DeleteAuthenticatorSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/octelium.api.client.daemon.v1.MainService/RegisterAuthenticatorBegin" => {
+                    #[allow(non_camel_case_types)]
+                    struct RegisterAuthenticatorBeginSvc<T: MainService>(pub Arc<T>);
+                    impl<
+                        T: MainService,
+                    > tonic::server::UnaryService<
+                        super::RegisterAuthenticatorBeginRequest,
+                    > for RegisterAuthenticatorBeginSvc<T> {
+                        type Response = super::RegisterAuthenticatorBeginResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<
+                                super::RegisterAuthenticatorBeginRequest,
+                            >,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as MainService>::register_authenticator_begin(
+                                        &inner,
+                                        request,
+                                    )
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = RegisterAuthenticatorBeginSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/octelium.api.client.daemon.v1.MainService/RegisterAuthenticatorFinish" => {
+                    #[allow(non_camel_case_types)]
+                    struct RegisterAuthenticatorFinishSvc<T: MainService>(pub Arc<T>);
+                    impl<
+                        T: MainService,
+                    > tonic::server::UnaryService<
+                        super::RegisterAuthenticatorFinishRequest,
+                    > for RegisterAuthenticatorFinishSvc<T> {
+                        type Response = super::super::super::super::main::auth::v1::Authenticator;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<
+                                super::RegisterAuthenticatorFinishRequest,
+                            >,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as MainService>::register_authenticator_finish(
+                                        &inner,
+                                        request,
+                                    )
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = RegisterAuthenticatorFinishSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/octelium.api.client.daemon.v1.MainService/AuthenticateWithAuthenticator" => {
+                    #[allow(non_camel_case_types)]
+                    struct AuthenticateWithAuthenticatorSvc<T: MainService>(pub Arc<T>);
+                    impl<
+                        T: MainService,
+                    > tonic::server::UnaryService<
+                        super::AuthenticateWithAuthenticatorRequest,
+                    > for AuthenticateWithAuthenticatorSvc<T> {
+                        type Response = super::AuthenticateWithAuthenticatorResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<
+                                super::AuthenticateWithAuthenticatorRequest,
+                            >,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as MainService>::authenticate_with_authenticator(
+                                        &inner,
+                                        request,
+                                    )
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = AuthenticateWithAuthenticatorSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(

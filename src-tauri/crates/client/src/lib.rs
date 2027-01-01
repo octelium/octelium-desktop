@@ -3,10 +3,12 @@
 mod pb;
 
 pub mod auth;
+mod authenticator;
 pub mod client;
 pub mod cluster;
 pub mod connector;
 pub mod db;
+pub mod device;
 mod domain;
 pub mod error;
 pub mod job;

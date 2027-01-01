@@ -5,18 +5,7 @@ use ring::digest;
 
 use crate::api::configv1::state::Domain;
 
-const MAX_DEVICE_HOSTNAME_LEN: usize = 32;
 const MAX_SHORT_EXPIRATION_GAP: Duration = Duration::from_secs(600);
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DeviceInfo {
-    pub installation_id: String,
-    pub name: String,
-}
-
-pub fn get_device_id(installation_id: &str) -> String {
-    get_digest(installation_id.as_bytes())
-}
 
 pub fn get_digest(arg: &[u8]) -> String {
     digest::digest(&digest::SHA256, arg)
@@ -24,22 +13,6 @@ pub fn get_digest(arg: &[u8]) -> String {
         .iter()
         .map(|itm| format!("{itm:02x}"))
         .collect()
-}
-
-pub fn get_device_hostname(arg: &str) -> String {
-    let arg = arg.trim();
-    if arg.len() <= MAX_DEVICE_HOSTNAME_LEN {
-        return arg.to_string();
-    }
-
-    let end = arg
-        .char_indices()
-        .map(|(idx, c)| idx + c.len_utf8())
-        .take_while(|end| *end <= MAX_DEVICE_HOSTNAME_LEN)
-        .last()
-        .unwrap_or_default();
-
-    arg[..end].trim().to_string()
 }
 
 pub fn get_time(arg: &Timestamp) -> Option<SystemTime> {
@@ -111,21 +84,10 @@ mod tests {
     }
 
     #[test]
-    fn test_get_device_id() {
+    fn test_get_digest() {
         assert_eq!(
-            get_device_id(""),
+            get_digest(b""),
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-        );
-    }
-
-    #[test]
-    fn test_get_device_hostname() {
-        assert_eq!(get_device_hostname(" mac "), "mac");
-        assert_eq!(get_device_hostname(&"a".repeat(40)), "a".repeat(32));
-        assert_eq!(get_device_hostname(&"é".repeat(20)), "é".repeat(16));
-        assert_eq!(
-            get_device_hostname(&format!("a{}", "é".repeat(20))),
-            format!("a{}", "é".repeat(15))
         );
     }
 

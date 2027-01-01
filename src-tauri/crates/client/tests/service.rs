@@ -6,7 +6,8 @@ use std::sync::Arc;
 use common::*;
 use http::Extensions;
 use octelium_client::api::daemonv1::{
-    GetInfoRequest, GetInfoResponse, GetStatusResponse, Principal, WatchStatusRequest,
+    GetInfoRequest, GetInfoResponse, GetStatusResponse, ListAuthenticatorRequest, Principal,
+    WatchStatusRequest,
 };
 use octelium_client::auth::Callback;
 use octelium_client::connector::TunnelConnector;
@@ -49,7 +50,7 @@ async fn test_in_process_channel() {
     let dir = tempfile::tempdir().unwrap();
     let client = Client::new(ClientOpts {
         db: Db::open(dir.path(), &[1; 32]).unwrap(),
-        device: get_device(),
+        device: Arc::new(FakeDevice::default()),
         channels: cluster.channels(),
         callback: Callback::App,
         connector: Arc::new(TunnelConnector {
@@ -85,6 +86,20 @@ async fn test_in_process_channel() {
     assert_eq!(ret.api_major_version, API_MAJOR_VERSION);
     assert_eq!(ret.instance_id, client.instance_id());
     assert_eq!(ret.principal.unwrap().id, "501");
+
+    let err = c
+        .unary(
+            Target::Daemon,
+            None,
+            &format!("{SERVICE}/ListAuthenticator"),
+            ListAuthenticatorRequest {
+                domain: DOMAIN.to_string(),
+            }
+            .encode_to_vec(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, Code::NotFound as i32);
 
     let mut stream = c
         .server_streaming(
