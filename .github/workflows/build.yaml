@@ -18,8 +18,8 @@ on:
       windows_engine:
         description: The engine of the Windows application
         type: choice
-        options: [daemon, liboctelium]
-        default: daemon
+        options: [liboctelium, daemon]
+        default: liboctelium
       liboctelium_ref:
         description: The liboctelium branch, tag or commit that is bundled
         required: false

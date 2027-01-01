@@ -21,10 +21,12 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(30);
 const KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(10);
 
+const CLIENT_USER_AGENT: &str = "octelium-cli";
+
 pub type ChannelFactory = Arc<dyn Fn(&str) -> Result<Channel> + Send + Sync>;
 
 pub fn get_channel_factory(user_agent: impl Into<String>) -> ChannelFactory {
-    let user_agent = user_agent.into();
+    let user_agent = get_user_agent(&user_agent.into());
 
     Arc::new(move |domain| {
         let get_err = |err: tonic::transport::Error| Error::invalid_argument(err.to_string());
@@ -42,6 +44,10 @@ pub fn get_channel_factory(user_agent: impl Into<String>) -> ChannelFactory {
                 .connect_with_connector_lazy(get_connector()),
         )
     })
+}
+
+fn get_user_agent(arg: &str) -> String {
+    format!("{CLIENT_USER_AGENT} ({arg})")
 }
 
 fn get_connector() -> HttpConnector<Resolver> {
@@ -373,6 +379,14 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
+
+    #[test]
+    fn test_get_user_agent() {
+        assert_eq!(
+            get_user_agent("octelium-desktop/0.1.0"),
+            "octelium-cli (octelium-desktop/0.1.0)"
+        );
+    }
 
     #[tokio::test]
     async fn test_remove() {

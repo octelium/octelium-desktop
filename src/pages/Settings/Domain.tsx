@@ -319,7 +319,10 @@ const getFormSettings = (
   DomainSettings.create({
     domain,
     autoConnect: settings?.autoConnect ?? false,
-    connectionOptions: settings?.connectionOptions ?? ConnectionOptions.create(),
+    connectionOptions: ConnectionOptions.create({
+      ...settings?.connectionOptions,
+      mtu: 0,
+    }),
   });
 
 const getSettingsError = (settings: DomainSettings): string | undefined => {
@@ -680,21 +683,6 @@ const DomainSettingsEditor = (props: {
                 />
               </SettingRow>
             )}
-
-            <SettingRow
-              title="MTU"
-              description="Leave it empty in order to let Octelium choose."
-            >
-              <NumberInput
-                aria-label="MTU"
-                className="w-[170px]"
-                placeholder="Automatic"
-                min={576}
-                max={1500}
-                value={options.mtu || ""}
-                onChange={(value) => setOptions({ mtu: Number(value) || 0 })}
-              />
-            </SettingRow>
 
             {!isLibOctelium && (
               <>

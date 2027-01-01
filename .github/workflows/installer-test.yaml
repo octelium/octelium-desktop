@@ -18,7 +18,7 @@ on:
       windows_engine:
         required: false
         type: string
-        default: daemon
+        default: liboctelium
       windows_only:
         required: false
         type: boolean
@@ -318,9 +318,15 @@ jobs:
                   return
               }
               $installPath = Split-Path $DaemonPath
+              $drivers = @("wintun.dll")
+              if ("${{ inputs.windows_engine }}" -eq "liboctelium") {
+                  $FileName += "octelium.dll"
+              } else {
+                  $drivers += "wireguard.dll"
+              }
               $files = @($DaemonPath) + @($FileName | ForEach-Object { Join-Path $installPath $_ })
               ./scripts/verify-windows-signatures.ps1 -FilePath $files
-              foreach ($driver in @("wireguard.dll", "wintun.dll")) {
+              foreach ($driver in $drivers) {
                   $signature = Get-AuthenticodeSignature -LiteralPath (Join-Path $installPath $driver)
                   if ($signature.Status -ne "Valid" -or $signature.SignerCertificate.Subject -notmatch "WireGuard LLC") {
                       throw "$driver does not have its vendor signature: $($signature.Status)"

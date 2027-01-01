@@ -89,7 +89,7 @@ if (!platform) {
   throw new Error(`Unsupported target: ${target ?? `${process.platform}:${process.arch}`}`);
 }
 
-const engine = getFlag("--engine") ?? (platform.os === "darwin" ? "liboctelium" : "daemon");
+const engine = getFlag("--engine") ?? (platform.os === "linux" ? "daemon" : "liboctelium");
 if (!["liboctelium", "daemon"].includes(engine)) {
   throw new Error(`Unsupported engine: ${engine}`);
 }

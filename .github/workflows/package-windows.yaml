@@ -5,7 +5,14 @@ permissions: {}
 on:
   workflow_call:
     inputs:
+      engine:
+        required: false
+        type: string
+        default: liboctelium
       cli_tag:
+        required: true
+        type: string
+      liboctelium_commit:
         required: true
         type: string
       version:
@@ -29,9 +36,19 @@ jobs:
           - runner: windows-11-arm
             arch: arm64
             target: aarch64-pc-windows-msvc
+    env:
+      ENGINE: ${{ inputs.engine }}
+      BUNDLE_CONFIG: ${{ inputs.engine == 'liboctelium' && 'src-tauri/tauri.windows.liboctelium.conf.json' || 'src-tauri/tauri.windows.bundle.conf.json' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        if: env.ENGINE == 'liboctelium'
+        with:
+          repository: octelium/liboctelium
+          ref: ${{ inputs.liboctelium_commit }}
+          path: liboctelium-source
           persist-credentials: false
       - uses: actions/setup-node@v6
         with:
@@ -45,7 +62,14 @@ jobs:
           workspaces: src-tauri
           key: ${{ matrix.target }}
       - run: npm ci
+      - name: Build the liboctelium daemon
+        if: env.ENGINE == 'liboctelium'
+        env:
+          LIBOCTELIUM_SOURCE_DIR: ${{ github.workspace }}/liboctelium-source
+        shell: bash
+        run: npm run sidecar -- --engine liboctelium --target "${{ matrix.target }}"
       - name: Download Octelium CLI
+        if: env.ENGINE == 'daemon'
         env:
           GH_TOKEN: ${{ github.token }}
           OCTELIUM_TAG: ${{ inputs.cli_tag }}
@@ -65,7 +89,7 @@ jobs:
           printf '%s\n' "$OCTELIUM_TAG" > VERSION
       - name: Build upgrade baseline
         shell: bash
-        run: npm run tauri build -- --target "${{ matrix.target }}" --bundles nsis,msi --features daemon --config src-tauri/tauri.windows.bundle.conf.json --config '{"version":"0.0.1"}' --ignore-version-mismatches
+        run: npm run tauri build -- --target "${{ matrix.target }}" --bundles nsis,msi --features "$ENGINE" --config "$BUNDLE_CONFIG" --config '{"version":"0.0.1"}' --ignore-version-mismatches
       - name: Collect upgrade baseline
         shell: bash
         run: |
@@ -80,7 +104,7 @@ jobs:
         shell: bash
         env:
           VITE_APP_VERSION: ${{ inputs.version }}
-        run: npm run tauri build -- --target "${{ matrix.target }}" --no-bundle --features daemon --config src-tauri/tauri.windows.bundle.conf.json
+        run: npm run tauri build -- --target "${{ matrix.target }}" --no-bundle --features "$ENGINE" --config "$BUNDLE_CONFIG"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: unsigned-windows-${{ matrix.arch }}
@@ -112,6 +136,8 @@ jobs:
             target: aarch64-pc-windows-msvc
     env:
       TARGET: ${{ matrix.target }}
+      ENGINE: ${{ inputs.engine }}
+      BUNDLE_CONFIG: ${{ inputs.engine == 'liboctelium' && 'src-tauri/tauri.windows.liboctelium.conf.json' || 'src-tauri/tauri.windows.bundle.conf.json' }}
       AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT }}
       AZURE_SIGNING_ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT }}
       AZURE_SIGNING_PROFILE: ${{ vars.AZURE_SIGNING_PROFILE }}
@@ -145,9 +171,13 @@ jobs:
       - name: Sign daemon installer script
         shell: pwsh
         run: ./scripts/sign-windows.ps1 -FilePath src-tauri/installer/windows/install-daemon.ps1
+      - name: Sign liboctelium
+        if: env.ENGINE == 'liboctelium'
+        shell: pwsh
+        run: ./scripts/sign-windows.ps1 -FilePath src-tauri/binaries/octelium.dll
       - name: Bundle signed installers
         shell: bash
-        run: npm run tauri bundle -- --target "$TARGET" --bundles nsis,msi --features daemon --config src-tauri/tauri.windows.bundle.conf.json --config src-tauri/tauri.windows.signed.conf.json
+        run: npm run tauri bundle -- --target "$TARGET" --bundles nsis,msi --features "$ENGINE" --config "$BUNDLE_CONFIG" --config src-tauri/tauri.windows.signed.conf.json
       - name: Sign standalone executable
         shell: pwsh
         run: ./scripts/sign-windows.ps1 -FilePath "src-tauri/target/$env:TARGET/release/octelium-desktop.exe"
@@ -165,6 +195,9 @@ jobs:
               "src-tauri/binaries/octelium-desktop-daemon-$env:TARGET.exe"
               "src-tauri/installer/windows/install-daemon.ps1"
           ) + @($installers.FullName)
+          if ($env:ENGINE -eq "liboctelium") {
+              $files += "src-tauri/binaries/octelium.dll"
+          }
           ./scripts/verify-windows-signatures.ps1 -FilePath $files
       - name: Collect artifacts
         shell: bash
@@ -178,8 +211,12 @@ jobs:
           while IFS= read -r -d '' file; do
             cp "$file" "$output/octelium-desktop-windows-${{ matrix.arch }}-$(basename "$file")"
           done < <(find "$target/bundle" -type f \( -name '*.msi' -o -name '*-setup.exe' \) -print0)
-          cp "octelium-cli/octelium-windows-${{ matrix.arch }}.zip" "$output/"
-          cp octelium-cli/VERSION "$output/OCTELIUM_CLI_VERSION-windows-${{ matrix.arch }}"
+          if [[ "$ENGINE" == "liboctelium" ]]; then
+            cp src-tauri/binaries/LIBOCTELIUM_COMMIT "$output/LIBOCTELIUM_COMMIT-windows-${{ matrix.arch }}"
+          else
+            cp "octelium-cli/octelium-windows-${{ matrix.arch }}.zip" "$output/"
+            cp octelium-cli/VERSION "$output/OCTELIUM_CLI_VERSION-windows-${{ matrix.arch }}"
+          fi
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: release-windows-${{ matrix.arch }}

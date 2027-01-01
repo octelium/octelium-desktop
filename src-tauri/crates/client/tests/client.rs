@@ -131,6 +131,28 @@ fn get_request(typ: AuthenticateType) -> AuthenticateRequest {
     }
 }
 
+fn get_callback_url(op: &Operation) -> String {
+    let Some(action::Type::OpenUrl(itm)) = op.action.as_ref().unwrap().r#type.clone() else {
+        panic!("Invalid action");
+    };
+    let req = itm
+        .url
+        .strip_prefix("https://example.com/login?octelium_req=")
+        .unwrap();
+    let req = ClientLoginRequest::decode(&*URL_SAFE_NO_PAD.decode(req).unwrap()).unwrap();
+
+    format!(
+        "com.octelium.client:/callback/success?octelium_response={}",
+        URL_SAFE_NO_PAD.encode(
+            ClientLoginResponse {
+                authentication_token: AUTHENTICATION_TOKEN.to_string(),
+                code_challenge: req.code_challenge,
+            }
+            .encode_to_vec()
+        )
+    )
+}
+
 fn get_domain(c: &Client) -> DomainState {
     c.get_status()
         .domains
@@ -695,25 +717,7 @@ async fn test_authenticate_browser() {
         Some(Code::FailedPrecondition)
     );
 
-    let Some(action::Type::OpenUrl(itm)) = op.action.as_ref().unwrap().r#type.clone() else {
-        panic!("Invalid action");
-    };
-    let req = itm
-        .url
-        .strip_prefix("https://example.com/login?octelium_req=")
-        .unwrap();
-    let req = ClientLoginRequest::decode(&*URL_SAFE_NO_PAD.decode(req).unwrap()).unwrap();
-
-    let url = format!(
-        "com.octelium.client:/callback/success?octelium_response={}",
-        URL_SAFE_NO_PAD.encode(
-            ClientLoginResponse {
-                authentication_token: AUTHENTICATION_TOKEN.to_string(),
-                code_challenge: req.code_challenge,
-            }
-            .encode_to_vec()
-        )
-    );
+    let url = get_callback_url(&op);
 
     assert!(c
         .complete_authentication(&op.id, "com.octelium.client:/")
@@ -1860,6 +1864,46 @@ async fn test_policy_cluster_domains() {
 }
 
 #[tokio::test]
+async fn test_policy_cluster_domains_authenticating() {
+    let env = Env::new().await;
+    let c = env.authenticated_client().await;
+    let op = c.connect(DOMAIN, None).unwrap();
+    wait_op(&c, &op).await;
+
+    let op = c
+        .authenticate(get_request(AuthenticateType::Browser(Browser::default())))
+        .await
+        .unwrap();
+    let url = get_callback_url(&op);
+    assert_eq!(auth_state(&c), AuthState::Authenticating);
+    assert_eq!(conn_state(&c), ConnState::Connected);
+
+    env.policy.lock().unwrap().cluster_domains = Some(vec!["example.org".to_string()]);
+    wait_conn(&c, ConnState::Disconnected).await;
+    assert!(env.tunnels.last().is_closed());
+    assert_eq!(auth_state(&c), AuthState::Authenticating);
+
+    c.complete_authentication(&op.id, &url).unwrap();
+    let ret = wait_op(&c, &op).await;
+    assert_eq!(ret.state(), OperationState::Failed);
+    assert_eq!(ret.error.unwrap().code(), ErrorCode::PermissionDenied);
+    assert_eq!(env.cluster.state.lock().unwrap().code_verifiers.len(), 1);
+}
+
+#[tokio::test]
+async fn test_policy_cluster_domains_unreadable_state() {
+    let env = Env::new().await;
+    let c = env.authenticated_client().await;
+    let op = c.connect(DOMAIN, None).unwrap();
+    wait_op(&c, &op).await;
+
+    std::fs::write(env.dir.path().join("octelium.db"), "invalid").unwrap();
+    env.policy.lock().unwrap().cluster_domains = Some(Vec::new());
+    wait_conn(&c, ConnState::Disconnected).await;
+    assert!(env.tunnels.last().is_closed());
+}
+
+#[tokio::test]
 async fn test_policy_require_browser_sign_in() {
     let env = Env::new().await;
     env.policy.lock().unwrap().require_browser_sign_in = true;
@@ -1934,6 +1978,30 @@ async fn test_policy_connection_options() {
 
         let op = c.disconnect(DOMAIN).unwrap();
         wait_op(&c, &op).await;
+    }
+
+    for (policy, l3_mode, is_valid) in [
+        (L3Mode::V4, L3Mode::V6, true),
+        (L3Mode::V6, L3Mode::V4, false),
+    ] {
+        env.policy.lock().unwrap().l3_mode = Some(policy);
+        let ret = c
+            .update_domain_settings(
+                DOMAIN,
+                Some(DomainSettings {
+                    connection_options: Some(ConnectionOptions {
+                        l3_mode: l3_mode as i32,
+                        mtu: 1000,
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+            )
+            .await;
+        assert_eq!(ret.is_ok(), is_valid);
+        if let Ok(itm) = ret {
+            assert_eq!(itm.connection_options.unwrap().l3_mode(), l3_mode);
+        }
     }
 }
 

@@ -74,9 +74,10 @@ beforeEach(() => {
 test("Domain settings show every option of the daemon", () => {
   const markup = render("daemon");
 
-  for (const title of [...DAEMON_SETTINGS, "Auto connect", "MTU"]) {
+  for (const title of [...DAEMON_SETTINGS, "Auto connect"]) {
     expect(markup).toContain(title);
   }
+  expect(markup).not.toContain("MTU");
 });
 
 test("Domain settings hide the options that liboctelium does not support", () => {
@@ -85,9 +86,10 @@ test("Domain settings hide the options that liboctelium does not support", () =>
   for (const title of DAEMON_SETTINGS) {
     expect(markup).not.toContain(title);
   }
-  for (const title of ["Auto connect", "Tunnel mode", "DNS", "IP mode", "MTU"]) {
+  for (const title of ["Auto connect", "Tunnel mode", "DNS", "IP mode"]) {
     expect(markup).toContain(title);
   }
+  expect(markup).not.toContain("MTU");
 });
 
 test("Domain settings show the implementation modes of liboctelium on Linux", () => {

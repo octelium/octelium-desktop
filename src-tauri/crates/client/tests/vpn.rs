@@ -786,6 +786,26 @@ async fn test_vpn_policy() {
 }
 
 #[tokio::test]
+async fn test_vpn_policy_auto_connect() {
+    let env = Env::new(true).await;
+    env.vpn.policy.lock().unwrap().auto_connect = Some(true);
+    let c = env.authenticated_client().await;
+    wait_conn(&c, ConnState::Connected).await;
+    tokio::spawn(run_vpn_monitor(
+        c.clone(),
+        Arc::new(SharedVpn(env.vpn.clone())),
+    ));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(env.is_on_demand());
+
+    env.vpn.policy.lock().unwrap().auto_connect = Some(false);
+    env.vpn.status.send_modify(|_| {});
+    wait_for(|| (!env.is_on_demand()).then_some(())).await;
+    assert!(env.is_active());
+    assert_eq!(conn_state(&c), ConnState::Connected);
+}
+
+#[tokio::test]
 async fn test_vpn_monitor() {
     let env = Env::new(true).await;
     let c = env.authenticated_client().await;

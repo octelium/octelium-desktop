@@ -4,15 +4,25 @@ permissions: {}
 
 on:
   workflow_dispatch:
+    inputs:
+      windows_engine:
+        description: The engine of the Windows application
+        type: choice
+        options: [liboctelium, daemon]
+        default: liboctelium
 
 jobs:
-  resolve-cli:
+  resolve:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
     outputs:
-      tag: ${{ steps.resolve.outputs.tag }}
+      cli-tag: ${{ steps.resolve.outputs.tag }}
+      liboctelium-commit: ${{ steps.resolve.outputs.liboctelium-commit }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
       - id: resolve
         env:
           GH_TOKEN: ${{ github.token }}
@@ -21,16 +31,21 @@ jobs:
           set -euo pipefail
           tag="$(gh release view --repo octelium/octelium --json tagName --jq .tagName)"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          requested="$(tr -d '[:space:]' < liboctelium.version)"
+          commit="$(gh api "repos/octelium/liboctelium/commits/$requested" --jq .sha)"
+          echo "liboctelium-commit=$commit" >> "$GITHUB_OUTPUT"
 
   package-windows:
-    needs: resolve-cli
+    needs: resolve
     permissions:
       contents: read
       id-token: write
     uses: ./.github/workflows/package-windows.yaml
     secrets: inherit
     with:
-      cli_tag: ${{ needs.resolve-cli.outputs.tag }}
+      engine: ${{ inputs.windows_engine }}
+      cli_tag: ${{ needs.resolve.outputs.cli-tag }}
+      liboctelium_commit: ${{ needs.resolve.outputs.liboctelium-commit }}
 
   test-installers:
     needs: package-windows
@@ -41,5 +56,6 @@ jobs:
     with:
       artifact_prefix: release
       macos_engine: liboctelium
+      windows_engine: ${{ inputs.windows_engine }}
       windows_only: true
       windows_signed: true

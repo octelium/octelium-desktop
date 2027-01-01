@@ -497,6 +497,8 @@ impl Client {
         scopes: Vec<String>,
         code_verifier: Option<Vec<u8>>,
     ) -> Result<()> {
+        self.get_policy().check_domain(domain)?;
+
         let refresh_token = self.get_refresh_token(domain)?;
 
         let token = self
@@ -586,6 +588,15 @@ impl Client {
         self.lock().domains.get(domain).is_some_and(|itm| {
             itm.is_auto_connect(&policy) && itm.auth_state == AuthState::Authenticated
         })
+    }
+
+    pub(crate) fn is_auto_connect(&self, domain: &str) -> bool {
+        let policy = self.get_policy();
+
+        self.lock()
+            .domains
+            .get(domain)
+            .is_some_and(|itm| itm.is_auto_connect(&policy))
     }
 
     fn auto_connect_domain(&self, domain: &str) {
@@ -1024,7 +1035,9 @@ impl Client {
         let policy = self.get_policy();
         policy.check_domain(&domain)?;
 
-        get_connect_options(&settings.connection_options.clone().unwrap_or_default())?;
+        let mut opts = settings.connection_options.clone().unwrap_or_default();
+        policy.apply(&mut opts);
+        get_connect_options(&opts)?;
 
         self.add_domain(&domain)?;
 
@@ -1501,7 +1514,15 @@ impl Client {
     }
 
     pub(crate) fn reconcile(&self) {
-        let deletions = self.lock().deletions;
+        let policy = self.get_policy();
+
+        let deletions = {
+            let st = self.lock();
+            for d in st.domains.values() {
+                d.cancel_disallowed(&policy);
+            }
+            st.deletions
+        };
 
         let stored = match self.inner.db.list() {
             Ok(ret) => ret,
@@ -1510,7 +1531,6 @@ impl Client {
                 return;
             }
         };
-        let policy = self.get_policy();
 
         self.update_if(|st| {
             if st.deletions != deletions {
@@ -1546,7 +1566,6 @@ impl Client {
                     ret |= d.set_authentication(None);
                 }
                 d.cancel_unauthenticated();
-                d.cancel_disallowed(&policy);
             }
 
             ret

@@ -115,7 +115,10 @@ mod tests {
         } else if cfg!(feature = "daemon") {
             assert_eq!(ENGINE, "daemon");
         } else {
-            assert_eq!(ENGINE == "liboctelium", cfg!(target_os = "macos"));
+            assert_eq!(
+                ENGINE == "liboctelium",
+                cfg!(any(target_os = "macos", windows))
+            );
         }
     }
 

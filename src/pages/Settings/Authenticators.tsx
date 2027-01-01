@@ -144,6 +144,7 @@ const SetupModal = (props: {
 
       return await registerAuthenticatorBegin(domain, itm);
     },
+    onMutate: () => mutationFinish.reset(),
     onSuccess: (ret) => {
       if (!isTOTP) {
         onClose();
@@ -162,11 +163,15 @@ const SetupModal = (props: {
       await registerAuthenticatorFinish(domain, item, arg);
     },
     onSuccess: onClose,
-    onError: () => setCode(""),
+    onError: () => {
+      setCode("");
+      setURL(undefined);
+    },
     onSettled,
   });
 
-  const mutation = url ? mutationFinish : mutationBegin;
+  const isRestart = mutationFinish.isError;
+  const mutation = url || isRestart ? mutationFinish : mutationBegin;
   const secret = url ? getTOTPSecret(url) : undefined;
 
   return (
@@ -217,9 +222,11 @@ const SetupModal = (props: {
       ) : (
         <div className="flex flex-col gap-4">
           <p className="m-0">
-            {isTOTP
-              ? "Use an app on your phone to generate codes that verify your identity."
-              : "Use the security chip of this device to renew your Session. It can only be used from this device and it can take a minute to set up."}
+            {isRestart
+              ? "The QR code can no longer be used. Delete the entry you just added in the app, then try again to get a new one."
+              : isTOTP
+                ? "Use an app on your phone to generate codes that verify your identity."
+                : "Use the security chip of this device to renew your Session. It can only be used from this device and it can take a minute to set up."}
           </p>
           {!item && (
             <NameInput

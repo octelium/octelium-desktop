@@ -239,7 +239,9 @@ jobs:
     uses: ./.github/workflows/package-windows.yaml
     secrets: inherit
     with:
+      engine: liboctelium
       cli_tag: ${{ needs.validate.outputs.cli-tag }}
+      liboctelium_commit: ${{ needs.validate.outputs.liboctelium-commit }}
       version: ${{ github.ref_name }}
 
   test-installers:
@@ -251,6 +253,7 @@ jobs:
     with:
       artifact_prefix: release
       macos_engine: liboctelium
+      windows_engine: liboctelium
       windows_signed: true
 
   publish:
@@ -262,6 +265,9 @@ jobs:
       attestations: write
       artifact-metadata: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
         with:
           pattern: release-*
@@ -272,6 +278,7 @@ jobs:
           set -euo pipefail
           mkdir release-files
           find artifacts -type f ! -name 'upgrade-baseline-*' -exec cp {} release-files/ \;
+          git archive --format=zip --output=release-files/octelium-desktop-mdm-templates.zip HEAD:mdm
           cd release-files
           sha256sum * > SHA256SUMS
       - id: attest

@@ -222,13 +222,17 @@ async fn reconcile_auto_connect(client: &Client, vpn: &dyn Vpn) {
         .as_ref()
         .is_some_and(|itm| client.can_auto_connect(itm));
     if st.is_on_demand && !can_auto_connect {
-        if let Err(err) = vpn.set_on_demand(false).await {
-            log::warn!("Could not disable auto connect: {err}");
-        }
+        disable_auto_connect(vpn).await;
     }
 
     if !st.is_active() {
         client.auto_connect();
+    }
+}
+
+async fn disable_auto_connect(vpn: &dyn Vpn) {
+    if let Err(err) = vpn.set_on_demand(false).await {
+        log::warn!("Could not disable auto connect: {err}");
     }
 }
 
@@ -239,6 +243,14 @@ pub async fn run_vpn_monitor(client: Client, vpn: Arc<dyn Vpn>) {
 
     loop {
         let st = rx.borrow_and_update().clone();
+
+        let is_auto_connect = st
+            .domain
+            .as_ref()
+            .is_some_and(|itm| client.is_auto_connect(itm));
+        if st.is_on_demand && !is_auto_connect {
+            disable_auto_connect(vpn.as_ref()).await;
+        }
 
         if let Some(domain) = st
             .domain
