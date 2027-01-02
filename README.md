@@ -98,11 +98,13 @@ The daemon listens at `\\.\pipe\octelium-daemon`. The state of the service is in
 
 ### Update liboctelium
 
-CI and the releases build the liboctelium commit of `liboctelium.version`. Pin the commit of the local liboctelium repository once it is pushed and copy its C ABI:
+CI builds the liboctelium branch, tag or commit of `liboctelium.version`, which is `main` by default. Pin the commit of the local liboctelium repository once it is pushed and copy its C ABI:
 
 ```bash
 ./scripts/update-liboctelium.sh
 ```
+
+The releases always use the latest release of liboctelium instead. The macOS packages build it from the source of that release while the Windows installers bundle its signed `octelium.dll`. They fail if its C ABI differs from `src-tauri/crates/client/src/liboctelium/abi.rs`, hence release liboctelium first whenever its C ABI changes.
 
 ### macOS products
 
@@ -128,6 +130,8 @@ npm run appstore
 ```
 
 The App IDs `com.octelium.desktop` and `com.octelium.desktop.tunnel` need the Network Extensions and App Groups capabilities. Use an `Apple Development` identity with development profiles in order to run the network extension on a registered Mac without publishing the application. The script builds and verifies the bundle without any identity as well, but macOS refuses to run its network extension.
+
+Check out the latest release tag of liboctelium before you build the package of the App Store. The script refuses a revision that is not a release once `OCTELIUM_INSTALLER_IDENTITY` is set.
 
 ## License
 

@@ -12,7 +12,7 @@ on:
       cli_tag:
         required: true
         type: string
-      liboctelium_commit:
+      liboctelium_tag:
         required: true
         type: string
       version:
@@ -43,13 +43,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        if: env.ENGINE == 'liboctelium'
-        with:
-          repository: octelium/liboctelium
-          ref: ${{ inputs.liboctelium_commit }}
-          path: liboctelium-source
-          persist-credentials: false
       - uses: actions/setup-node@v6
         with:
           node-version: 22
@@ -62,12 +55,29 @@ jobs:
           workspaces: src-tauri
           key: ${{ matrix.target }}
       - run: npm ci
-      - name: Build the liboctelium daemon
+      - name: Download liboctelium
         if: env.ENGINE == 'liboctelium'
         env:
-          LIBOCTELIUM_SOURCE_DIR: ${{ github.workspace }}/liboctelium-source
+          GH_TOKEN: ${{ github.token }}
+          LIBOCTELIUM_TAG: ${{ inputs.liboctelium_tag }}
         shell: bash
-        run: npm run sidecar -- --engine liboctelium --target "${{ matrix.target }}"
+        run: |
+          set -euo pipefail
+          abi="src-tauri/crates/client/src/liboctelium/abi.rs"
+          if ! gh api -H "Accept: application/vnd.github.raw" "repos/octelium/liboctelium/contents/src/abi.rs?ref=$LIBOCTELIUM_TAG" | diff --strip-trailing-cr "$abi" -; then
+            echo "::error::$abi differs from the C ABI of liboctelium $LIBOCTELIUM_TAG"
+            exit 1
+          fi
+          archive="liboctelium-windows-${{ matrix.arch }}.zip"
+          mkdir liboctelium
+          gh release download "$LIBOCTELIUM_TAG" --repo octelium/liboctelium --dir liboctelium --pattern "$archive" --pattern "SHA256SUMS"
+          cd liboctelium
+          grep -F "  $archive" SHA256SUMS | sha256sum --check --strict
+          "$SYSTEMROOT/System32/tar.exe" -xf "$archive"
+      - name: Build the liboctelium daemon
+        if: env.ENGINE == 'liboctelium'
+        shell: bash
+        run: npm run sidecar -- --engine liboctelium --target "${{ matrix.target }}" --library liboctelium/octelium.dll
       - name: Download Octelium CLI
         if: env.ENGINE == 'daemon'
         env:
@@ -171,10 +181,6 @@ jobs:
       - name: Sign daemon installer script
         shell: pwsh
         run: ./scripts/sign-windows.ps1 -FilePath src-tauri/installer/windows/install-daemon.ps1
-      - name: Sign liboctelium
-        if: env.ENGINE == 'liboctelium'
-        shell: pwsh
-        run: ./scripts/sign-windows.ps1 -FilePath src-tauri/binaries/octelium.dll
       - name: Bundle signed installers
         shell: bash
         run: npm run tauri bundle -- --target "$TARGET" --bundles nsis,msi --features "$ENGINE" --config "$BUNDLE_CONFIG" --config src-tauri/tauri.windows.signed.conf.json
@@ -200,6 +206,8 @@ jobs:
           }
           ./scripts/verify-windows-signatures.ps1 -FilePath $files
       - name: Collect artifacts
+        env:
+          LIBOCTELIUM_TAG: ${{ inputs.liboctelium_tag }}
         shell: bash
         run: |
           set -euo pipefail
@@ -212,7 +220,7 @@ jobs:
             cp "$file" "$output/octelium-desktop-windows-${{ matrix.arch }}-$(basename "$file")"
           done < <(find "$target/bundle" -type f \( -name '*.msi' -o -name '*-setup.exe' \) -print0)
           if [[ "$ENGINE" == "liboctelium" ]]; then
-            cp src-tauri/binaries/LIBOCTELIUM_COMMIT "$output/LIBOCTELIUM_COMMIT-windows-${{ matrix.arch }}"
+            printf '%s\n' "$LIBOCTELIUM_TAG" > "$output/LIBOCTELIUM_VERSION-windows-${{ matrix.arch }}"
           else
             cp "octelium-cli/octelium-windows-${{ matrix.arch }}.zip" "$output/"
             cp octelium-cli/VERSION "$output/OCTELIUM_CLI_VERSION-windows-${{ matrix.arch }}"

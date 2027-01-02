@@ -43,6 +43,12 @@ if ! [[ "${BUILD_NUMBER}" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]; then
   exit 1
 fi
 
+if [ -n "${INSTALLER_IDENTITY}" ] && ! git -C "${LIBOCTELIUM_SOURCE_DIR:-${ROOT}/../liboctelium}" \
+  describe --tags --exact-match --match 'v*.*.*' >/dev/null 2>&1; then
+  echo "The App Store package requires a release of liboctelium. Check out its latest release tag" >&2
+  exit 1
+fi
+
 TUNNEL_BUNDLE_ID="${BUNDLE_ID}.tunnel"
 APP_GROUP="${TEAM_ID}.${BUNDLE_ID}"
 KEYCHAIN_GROUP="${TEAM_ID}.${BUNDLE_ID}.shared"

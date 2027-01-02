@@ -18,11 +18,8 @@ jobs:
       contents: read
     outputs:
       cli-tag: ${{ steps.resolve.outputs.tag }}
-      liboctelium-commit: ${{ steps.resolve.outputs.liboctelium-commit }}
+      liboctelium-tag: ${{ steps.resolve.outputs.liboctelium-tag }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
       - id: resolve
         env:
           GH_TOKEN: ${{ github.token }}
@@ -31,9 +28,8 @@ jobs:
           set -euo pipefail
           tag="$(gh release view --repo octelium/octelium --json tagName --jq .tagName)"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          requested="$(tr -d '[:space:]' < liboctelium.version)"
-          commit="$(gh api "repos/octelium/liboctelium/commits/$requested" --jq .sha)"
-          echo "liboctelium-commit=$commit" >> "$GITHUB_OUTPUT"
+          tag="$(gh release view --repo octelium/liboctelium --json tagName --jq .tagName)"
+          echo "liboctelium-tag=$tag" >> "$GITHUB_OUTPUT"
 
   package-windows:
     needs: resolve
@@ -45,7 +41,7 @@ jobs:
     with:
       engine: ${{ inputs.windows_engine }}
       cli_tag: ${{ needs.resolve.outputs.cli-tag }}
-      liboctelium_commit: ${{ needs.resolve.outputs.liboctelium-commit }}
+      liboctelium_tag: ${{ needs.resolve.outputs.liboctelium-tag }}
 
   test-installers:
     needs: package-windows

@@ -14,7 +14,7 @@ jobs:
       contents: read
     outputs:
       cli-tag: ${{ steps.resolve.outputs.tag }}
-      liboctelium-commit: ${{ steps.resolve.outputs.liboctelium-commit }}
+      liboctelium-tag: ${{ steps.resolve.outputs.liboctelium-tag }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -38,12 +38,9 @@ jobs:
           set -euo pipefail
           requested="$(gh release view --repo octelium/octelium --json tagName --jq .tagName)"
           echo "tag=$requested" >> "$GITHUB_OUTPUT"
-          requested="$(tr -d '[:space:]' < liboctelium.version)"
-          commit="$(gh api "repos/octelium/liboctelium/commits/$requested" --jq .sha)"
-          if [[ "$commit" != "$requested" ]]; then
-            echo "::warning::liboctelium is not pinned to a commit. Using $commit of $requested"
-          fi
-          echo "liboctelium-commit=$commit" >> "$GITHUB_OUTPUT"
+          requested="$(gh release view --repo octelium/liboctelium --json tagName --jq .tagName)"
+          [[ "$requested" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "liboctelium-tag=$requested" >> "$GITHUB_OUTPUT"
 
   build:
     needs: validate
@@ -99,7 +96,7 @@ jobs:
         if: env.ENGINE == 'liboctelium'
         with:
           repository: octelium/liboctelium
-          ref: ${{ needs.validate.outputs.liboctelium-commit }}
+          ref: ${{ needs.validate.outputs.liboctelium-tag }}
           path: liboctelium-source
           persist-credentials: false
       - uses: actions/setup-node@v6
@@ -206,7 +203,7 @@ jobs:
             "$target/bundle/archlinux/octelium-desktop-${version}-1-${{ matrix.package_arch }}.pkg.tar.zst"
       - name: Collect artifacts
         env:
-          LIBOCTELIUM_COMMIT: ${{ needs.validate.outputs.liboctelium-commit }}
+          LIBOCTELIUM_TAG: ${{ needs.validate.outputs.liboctelium-tag }}
         shell: bash
         run: |
           set -euo pipefail
@@ -219,7 +216,7 @@ jobs:
             cp "$file" "$output/octelium-desktop-${{ matrix.os }}-${{ matrix.arch }}-$(basename "$file")"
           done < <(find "$target/bundle" -type f \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' -o -name '*.pkg.tar.zst' -o -name '*.pkg' \) -print0)
           if [[ "$ENGINE" == "liboctelium" ]]; then
-            printf '%s\n' "$LIBOCTELIUM_COMMIT" > "$output/LIBOCTELIUM_COMMIT-${{ matrix.os }}-${{ matrix.arch }}"
+            printf '%s\n' "$LIBOCTELIUM_TAG" > "$output/LIBOCTELIUM_VERSION-${{ matrix.os }}-${{ matrix.arch }}"
           else
             cp "octelium-cli/octelium-${{ matrix.os }}-${{ matrix.arch }}.tar.gz" "$output/"
             cp octelium-cli/VERSION "$output/OCTELIUM_CLI_VERSION-${{ matrix.os }}-${{ matrix.arch }}"
@@ -241,7 +238,7 @@ jobs:
     with:
       engine: liboctelium
       cli_tag: ${{ needs.validate.outputs.cli-tag }}
-      liboctelium_commit: ${{ needs.validate.outputs.liboctelium-commit }}
+      liboctelium_tag: ${{ needs.validate.outputs.liboctelium-tag }}
       version: ${{ github.ref_name }}
 
   test-installers:

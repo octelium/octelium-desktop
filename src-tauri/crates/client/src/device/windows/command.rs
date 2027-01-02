@@ -458,7 +458,7 @@ mod tests {
         assert!(matches!(status, CommandStatus::Exited(3)));
         assert_eq!(output, "out\r\n");
 
-        let (output, _) = run_command(&["/c", "set"], timeout).await;
+        let (output, _) = run_command(&["/c", "set SystemRoot& set USERPROFILE"], timeout).await;
         assert!(output.to_lowercase().contains("systemroot="));
         assert!(!output.to_lowercase().contains("userprofile="));
 

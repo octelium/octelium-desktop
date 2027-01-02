@@ -2,7 +2,7 @@ import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
 import { access, chmod, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import process from "node:process";
 import { URL } from "node:url";
@@ -97,6 +97,7 @@ if (engine === "liboctelium" && platform.os === "windows" && process.platform !=
   throw new Error("liboctelium can only be built for Windows on Windows");
 }
 
+const library = getFlag("--library");
 const outputDir = resolve("src-tauri/binaries");
 const sidecarPath = join(outputDir, `octelium-desktop-daemon-${target}${platform.extension}`);
 const versionPath = join(outputDir, `octelium-desktop-daemon-${target}.version`);
@@ -110,7 +111,11 @@ if (engine === "liboctelium") {
     await rm(librariesPath, { force: true });
     await prepareWintun(platform.arch, outputDir);
   }
-  run(getBash(), ["scripts/build-liboctelium.sh", target]);
+  if (library) {
+    await copyFile(library, join(outputDir, basename(library)));
+  } else {
+    run(getBash(), ["scripts/build-liboctelium.sh", target]);
+  }
   run("cargo", [
     "build", "--release", "--locked",
     "--manifest-path", "src-tauri/Cargo.toml",
